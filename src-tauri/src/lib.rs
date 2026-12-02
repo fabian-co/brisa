@@ -103,6 +103,19 @@ fn pty_spawn(
     if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
         cmd.cwd(home);
     }
+    // Variables heredadas de quien lanzó Brisa (otra terminal, Claude Code…) que
+    // apagarían los colores o confundirían a las apps de la sesión.
+    for (key, _) in std::env::vars_os() {
+        let k = key.to_string_lossy().to_ascii_uppercase();
+        if k == "NO_COLOR"
+            || k == "CLAUDECODE"
+            || k.starts_with("CLAUDE_CODE_")
+            || k == "CLAUDE_PID"
+            || k.starts_with("WARP_")
+        {
+            cmd.env_remove(&key);
+        }
+    }
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "Brisa");
