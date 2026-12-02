@@ -1,5 +1,3 @@
-import "@fontsource/jetbrains-mono/400.css";
-import "@fontsource/jetbrains-mono/700.css";
 import "@xterm/xterm/css/xterm.css";
 import "./style.css";
 
@@ -11,15 +9,21 @@ import { invoke, Channel } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import {
+  settings,
+  saveSettings,
+  terminalOptions,
+  ensureFontLoaded,
+  initSettings,
+  isSettingsOpen,
+  closeSettings,
+  toggleSettings,
+} from "./settings.js";
 
 const appWindow = getCurrentWindow();
 const tabsEl = document.getElementById("tabs");
 const panesEl = document.getElementById("panes");
 const toastEl = document.getElementById("toast");
-
-const FONT_FAMILY = '"JetBrains Mono", "Cascadia Mono", Consolas, monospace';
-const FONT_KEY = "brisa.fontSize";
-let fontSize = Number(localStorage.getItem(FONT_KEY)) || 14;
 
 const THEME = {
   background: "#101116",
@@ -61,12 +65,7 @@ async function newSession() {
   panesEl.appendChild(pane);
 
   const term = new Terminal({
-    fontFamily: FONT_FAMILY,
-    fontSize,
-    lineHeight: 1.2,
-    letterSpacing: 0,
-    cursorBlink: true,
-    cursorStyle: "bar",
+    ...terminalOptions(),
     cursorWidth: 2,
     scrollback: 20000,
     smoothScrollDuration: 0,
@@ -112,7 +111,7 @@ async function newSession() {
     if (e.button !== 0) return;
     window.addEventListener(
       "mouseup",
-      () => setTimeout(() => s.alive && term.hasSelection() && copy(s, { keep: true }), 0),
+      () => setTimeout(() => settings.copyOnSelect && s.alive && term.hasSelection() && copy(s, { keep: true }), 0),
       { once: true },
     );
   });
@@ -251,9 +250,17 @@ function toast(msg) {
 // ───────────────────────── tamaño de fuente ─────────────────────────
 
 function zoom(delta) {
-  fontSize = delta === 0 ? 14 : Math.min(32, Math.max(8, fontSize + delta));
-  localStorage.setItem(FONT_KEY, String(fontSize));
-  for (const s of sessions) s.term.options.fontSize = fontSize;
+  settings.fontSize = delta === 0 ? 14 : Math.min(28, Math.max(9, settings.fontSize + delta));
+  saveSettings();
+  applySettings();
+}
+
+/** Aplica la configuración actual a todas las sesiones abiertas. */
+function applySettings() {
+  const opts = terminalOptions();
+  for (const s of sessions) {
+    for (const [k, v] of Object.entries(opts)) if (s.term.options[k] !== v) s.term.options[k] = v;
+  }
   if (active) safeFit(active);
 }
 
@@ -297,10 +304,27 @@ function renderTabs() {
 window.addEventListener(
   "keydown",
   (e) => {
-    const s = active;
-    if (!s) return;
     const k = e.key.toLowerCase();
     const ctrl = e.ctrlKey && !e.altKey && !e.metaKey;
+
+    if (ctrl && k === ",") {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleSettings();
+      if (!isSettingsOpen()) active?.term.focus();
+      return;
+    }
+    if (isSettingsOpen()) {
+      if (k === "escape") {
+        e.preventDefault();
+        closeSettings();
+        active?.term.focus();
+      }
+      return; // el panel recibe el teclado con normalidad
+    }
+
+    const s = active;
+    if (!s) return;
     let handled = true;
 
     if (ctrl && k === "c" && s.term.hasSelection()) copy(s); // sin selección, Ctrl+C llega a la shell
@@ -342,6 +366,12 @@ document.addEventListener("contextmenu", (e) => e.preventDefault());
 // ───────────────────────── ventana ─────────────────────────
 
 document.getElementById("new-tab").addEventListener("click", () => newSession());
+document.getElementById("open-settings").addEventListener("click", () => {
+  toggleSettings();
+  if (!isSettingsOpen()) active?.term.focus();
+});
+initSettings(applySettings);
+panesEl.addEventListener("mousedown", () => isSettingsOpen() && closeSettings(), true);
 document.getElementById("win-min").addEventListener("click", () => appWindow.minimize());
 document.getElementById("win-max").addEventListener("click", () => appWindow.toggleMaximize());
 document.getElementById("win-close").addEventListener("click", () => appWindow.close());
@@ -367,15 +397,14 @@ new ResizeObserver(() => {
   });
 }).observe(panesEl);
 
-window.addEventListener("focus", () => active?.term.focus());
+window.addEventListener("focus", () => {
+  if (!isSettingsOpen()) active?.term.focus();
+});
 
 // ───────────────────────── inicio ─────────────────────────
 
 (async () => {
-  await Promise.all([
-    document.fonts.load(`${fontSize}px "JetBrains Mono"`),
-    document.fonts.load(`bold ${fontSize}px "JetBrains Mono"`),
-  ]).catch(() => {});
+  await ensureFontLoaded();
   syncMaxIcon();
   newSession();
 })();

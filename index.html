@@ -12,6 +12,9 @@
         <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" /></svg>
       </button>
       <div class="drag-fill" data-tauri-drag-region></div>
+      <button id="open-settings" class="icon-btn" title="Configuración (Ctrl+,)" aria-label="Configuración">
+        <svg viewBox="0 0 16 16"><path d="M3 4.5h6M12 4.5h1M3 11.5h1M7 11.5h6" /><circle cx="10.5" cy="4.5" r="1.5" /><circle cx="5.5" cy="11.5" r="1.5" /></svg>
+      </button>
       <div id="win-controls">
         <button id="win-min" class="win-btn" aria-label="Minimizar">
           <svg viewBox="0 0 16 16"><path d="M4 8.5h8" /></svg>
@@ -25,6 +28,16 @@
       </div>
     </header>
     <main id="panes"></main>
+    <aside id="settings" aria-hidden="true" aria-label="Configuración">
+      <header class="settings-head">
+        <h2>Configuración</h2>
+        <button class="settings-reset" title="Restablecer valores">Restablecer</button>
+        <button class="settings-close icon-btn" aria-label="Cerrar">
+          <svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" /></svg>
+        </button>
+      </header>
+      <div class="settings-body"></div>
+    </aside>
     <div id="toast" role="status"></div>
     <script type="module" src="/src/main.js"></script>
   </body>

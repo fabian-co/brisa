@@ -10,6 +10,7 @@
   --accent: #86a8f0;
   --danger: #e0485f;
   --bar-h: 38px;
+  color-scheme: dark;
   font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 }
 
@@ -168,6 +169,15 @@ svg {
   color: var(--fg);
 }
 
+#open-settings {
+  margin: 0 6px 0 0;
+}
+
+#open-settings svg {
+  width: 15px;
+  height: 15px;
+}
+
 .drag-fill {
   flex: 1;
   min-width: 24px;
@@ -227,6 +237,299 @@ svg {
 }
 .pane .xterm .xterm-viewport::-webkit-scrollbar {
   display: none;
+}
+
+/* ───────── nerd font (iconos de respaldo) ───────── */
+
+@font-face {
+  font-family: "Symbols Nerd Font Mono";
+  src: url("./fonts/SymbolsNerdFontMono-Regular.ttf") format("truetype");
+  font-display: block;
+}
+
+/* ───────── configuración ───────── */
+
+#settings {
+  position: fixed;
+  top: calc(var(--bar-h) + 1px);
+  right: 1px;
+  bottom: 1px;
+  width: 360px;
+  display: flex;
+  flex-direction: column;
+  background: rgba(16, 17, 22, 0.97);
+  border-left: 1px solid var(--line);
+  box-shadow: -18px 0 40px rgba(0, 0, 0, 0.35);
+  transform: translateX(calc(100% + 40px));
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  z-index: 10;
+  user-select: none;
+}
+
+#settings.open {
+  transform: none;
+}
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 12px 10px 20px;
+}
+
+.settings-head h2 {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--fg);
+}
+
+.settings-reset {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.settings-reset:hover {
+  color: var(--fg);
+  background: var(--tab-hover);
+}
+
+.settings-close {
+  margin: 0;
+}
+
+.settings-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 20px 24px;
+}
+
+.settings-body::-webkit-scrollbar {
+  width: 6px;
+}
+.settings-body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 3px;
+}
+
+.settings-body section {
+  margin-top: 22px;
+}
+
+.settings-body h3 {
+  font-size: 10.5px;
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+
+.font-preview {
+  margin-top: 6px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: #0b0c10;
+  border: 1px solid var(--line);
+  color: var(--fg);
+  white-space: pre;
+  font-variant-ligatures: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: text;
+}
+
+.font-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.font-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  text-align: left;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.font-item:hover {
+  background: var(--tab-hover);
+}
+
+.font-item.selected {
+  background: var(--tab-active);
+  border-color: rgba(134, 168, 240, 0.35);
+}
+
+.font-item.selected::after {
+  content: "";
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.font-name {
+  font-size: 14px;
+  color: var(--fg);
+}
+
+.font-note {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.font-tag {
+  position: absolute;
+  right: 30px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 9.5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: var(--accent);
+  background: rgba(134, 168, 240, 0.12);
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 34px;
+}
+
+.setting-label {
+  font-size: 12px;
+  color: var(--soft);
+  min-width: 82px;
+}
+
+.setting-value {
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 40px;
+  text-align: right;
+}
+
+.setting-hint {
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.setting-hint.info {
+  margin-top: 26px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: rgba(134, 168, 240, 0.06);
+  border: 1px solid rgba(134, 168, 240, 0.12);
+}
+
+.setting-hint b {
+  color: var(--soft);
+}
+
+.setting-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.toggle-row {
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+input[type="range"] {
+  flex: 1;
+  appearance: none;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.1);
+  outline: none;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--fg);
+  border: 3px solid var(--bg);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+}
+
+.segmented {
+  flex: 1;
+  display: flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: #0b0c10;
+  border: 1px solid var(--line);
+}
+
+.segmented button {
+  flex: 1;
+  padding: 5px 0;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.segmented button.on {
+  background: var(--tab-active);
+  color: var(--fg);
+}
+
+.switch {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 30px;
+  height: 17px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.1);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--soft);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.switch:checked {
+  background: rgba(134, 168, 240, 0.55);
+}
+
+.switch:checked::after {
+  transform: translateX(13px);
+  background: #fff;
 }
 
 /* ───────── aviso "Copiado" ───────── */

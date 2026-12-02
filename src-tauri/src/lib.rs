@@ -198,6 +198,48 @@ fn pty_kill(state: State<'_, Arc<Sessions>>, id: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Palabras de estilo que Windows añade al nombre de cada archivo de fuente
+/// ("Consolas Bold (TrueType)") y que no forman parte de la familia.
+const FONT_STYLES: &[&str] = &[
+    "regular", "bold", "italic", "oblique", "light", "semilight", "semibold", "demibold",
+    "extrabold", "extralight", "ultralight", "ultrabold", "black", "heavy", "medium", "thin",
+    "condensed", "semicondensed", "narrow", "book", "retina",
+];
+
+fn font_families(raw: &str) -> Vec<String> {
+    let base = raw.split(" (").next().unwrap_or(raw);
+    base.split(" & ")
+        .filter_map(|part| {
+            let mut words: Vec<&str> = part.split_whitespace().collect();
+            while words.len() > 1
+                && FONT_STYLES.contains(&words[words.len() - 1].to_ascii_lowercase().as_str())
+            {
+                words.pop();
+            }
+            (!words.is_empty() && !words[0].starts_with('@')).then(|| words.join(" "))
+        })
+        .collect()
+}
+
+/// Familias de fuentes instaladas (sistema + usuario). El frontend filtra las monoespaciadas.
+#[tauri::command]
+fn list_system_fonts() -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    #[cfg(windows)]
+    {
+        use winreg::{enums::*, RegKey};
+        const PATH: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts";
+        for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+            if let Ok(key) = RegKey::predef(root).open_subkey(PATH) {
+                for (name, _) in key.enum_values().flatten() {
+                    set.extend(font_families(&name));
+                }
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let sessions = Arc::new(Sessions::default());
@@ -206,7 +248,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .manage(sessions)
-        .invoke_handler(tauri::generate_handler![pty_spawn, pty_write, pty_resize, pty_kill])
+        .invoke_handler(tauri::generate_handler![pty_spawn, pty_write, pty_resize, pty_kill, list_system_fonts])
         .build(tauri::generate_context!())
         .expect("no se pudo iniciar Brisa")
         .run(|app, event| {
