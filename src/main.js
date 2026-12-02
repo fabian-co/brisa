@@ -130,6 +130,8 @@ async function newSession({ shellId, cwd, focus = true } = {}) {
     s.ignoreUntil = performance.now() + 800; // el redibujado tras redimensionar no es "trabajo"
     if (s.id) invoke("pty_resize", { id: s.id, cols, rows }).catch(() => {});
   });
+  term.onCursorMove(() => s.pendingPaste && positionPasteChip(s));
+  term.onRender(() => s.pendingPaste && positionPasteChip(s));
   term.onTitleChange((t) => {
     const title = cleanTitle(t, s.shell.name);
     if (title === s.title) return; // Claude Code anima el título: no redibujar por eso
@@ -301,9 +303,81 @@ async function paste(s) {
   } catch {
     /* el portapapeles no tiene texto (p. ej. una imagen) */
   }
-  if (text) s.term.paste(text);
+  if (text) pasteText(s, text);
   else send(s, "\x16"); // Ctrl+V real: deja que la app (p. ej. Claude Code) lo maneje
   s.term.focus();
+}
+
+// ───────────────────────── pegado de varias líneas ─────────────────────────
+//
+// En shells sin "bracketed paste" (PowerShell, CMD…) cada salto de línea se
+// ejecutaría al pegar. En su lugar se muestra una ficha "[Pasted · N líneas]"
+// y el texto solo se envía (y se ve) al pulsar Enter. Las apps que gestionan
+// el pegado (bash, Claude Code…) lo reciben tal cual.
+
+function pasteText(s, text) {
+  const normalized = text.replace(/\r\n?/g, "\n");
+  if (s.term.modes.bracketedPasteMode) {
+    s.term.paste(normalized);
+    return;
+  }
+  const body = normalized.replace(/\n+$/, ""); // un salto final no debe ejecutar nada
+  if (!body.includes("\n") && !s.pendingPaste) {
+    s.term.paste(body);
+    return;
+  }
+  s.pendingPaste = s.pendingPaste ? `${s.pendingPaste}\n${body}` : body;
+  showPasteChip(s);
+}
+
+function showPasteChip(s) {
+  if (!s.pasteChip) {
+    s.pasteChip = document.createElement("div");
+    s.pasteChip.className = "paste-chip";
+    s.pasteChip.innerHTML = `<span class="paste-token"></span><span class="paste-hint">Enter para pegar · Esc para cancelar</span>`;
+    s.pane.appendChild(s.pasteChip);
+  }
+  const lines = s.pendingPaste.split("\n").length;
+  s.pasteChip.querySelector(".paste-token").textContent = `[Pasted · ${lines} líneas]`;
+  positionPasteChip(s);
+}
+
+function positionPasteChip(s) {
+  const chip = s.pasteChip;
+  const screen = s.pane.querySelector(".xterm-screen");
+  if (!chip || !screen) return;
+  const sr = screen.getBoundingClientRect();
+  const pr = s.pane.getBoundingClientRect();
+  const cellW = sr.width / s.term.cols;
+  const cellH = sr.height / s.term.rows;
+  const buf = s.term.buffer.active;
+  chip.style.fontFamily = s.term.options.fontFamily;
+  chip.style.fontSize = `${s.term.options.fontSize}px`;
+  chip.style.height = `${cellH}px`;
+  const maxLeft = pr.width - chip.offsetWidth - 8;
+  chip.style.left = `${Math.max(0, Math.min(sr.left - pr.left + buf.cursorX * cellW, maxLeft))}px`;
+  chip.style.top = `${sr.top - pr.top + buf.cursorY * cellH}px`;
+}
+
+function clearPaste(s) {
+  s.pendingPaste = "";
+  s.pasteChip?.remove();
+  s.pasteChip = null;
+}
+
+function commitPaste(s) {
+  const text = s.pendingPaste;
+  clearPaste(s);
+  s.lastInput = performance.now();
+  send(s, text.replace(/\n/g, "\r") + "\r");
+}
+
+function nudgePasteHint(s) {
+  const hint = s.pasteChip?.querySelector(".paste-hint");
+  if (!hint) return;
+  hint.classList.remove("nudge");
+  void hint.offsetWidth;
+  hint.classList.add("nudge");
 }
 
 let toastTimer;
@@ -470,6 +544,19 @@ window.addEventListener(
 
     const s = active;
     if (!s) return;
+
+    if (s.pendingPaste) {
+      const modifierOnly = ["shift", "control", "alt", "meta", "capslock"].includes(k);
+      if (modifierOnly) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (k === "enter" && !e.shiftKey) commitPaste(s);
+      else if (k === "escape" || k === "backspace" || (ctrl && k === "c")) clearPaste(s);
+      else if (ctrl && k === "v") paste(s); // añadir más texto a la ficha
+      else nudgePasteHint(s);
+      return;
+    }
+
     let handled = true;
 
     if (ctrl && k === "c" && s.term.hasSelection()) copy(s); // sin selección, Ctrl+C llega a la shell

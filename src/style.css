@@ -827,3 +827,42 @@ input[type="range"]::-webkit-slider-thumb {
 .mcp-btn.ghost:hover {
   background: rgba(255, 255, 255, 0.09);
 }
+
+/* ───────── pegado de varias líneas ───────── */
+
+.paste-chip {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.paste-token {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 6px;
+  border-radius: 4px;
+  color: var(--accent);
+  background: rgba(134, 168, 240, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(134, 168, 240, 0.3);
+  animation: tab-pop 0.3s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+
+.paste-hint {
+  font-size: 0.78em;
+  color: var(--muted);
+}
+
+.paste-hint.nudge {
+  animation: paste-nudge 0.4s ease;
+}
+
+@keyframes paste-nudge {
+  0%, 100% { transform: none; color: var(--muted); }
+  25% { transform: translateX(-3px); color: var(--fg); }
+  75% { transform: translateX(3px); color: var(--fg); }
+}
