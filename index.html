@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Brisa</title>
+  </head>
+  <body>
+    <header id="titlebar" data-tauri-drag-region>
+      <nav id="tabs"></nav>
+      <button id="new-tab" class="icon-btn" title="Nueva sesión (Ctrl+Shift+T)" aria-label="Nueva sesión">
+        <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" /></svg>
+      </button>
+      <div class="drag-fill" data-tauri-drag-region></div>
+      <div id="win-controls">
+        <button id="win-min" class="win-btn" aria-label="Minimizar">
+          <svg viewBox="0 0 16 16"><path d="M4 8.5h8" /></svg>
+        </button>
+        <button id="win-max" class="win-btn" aria-label="Maximizar">
+          <svg viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" rx="1" /></svg>
+        </button>
+        <button id="win-close" class="win-btn close" aria-label="Cerrar">
+          <svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" /></svg>
+        </button>
+      </div>
+    </header>
+    <main id="panes"></main>
+    <div id="toast" role="status"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

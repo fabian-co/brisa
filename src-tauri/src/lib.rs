@@ -1,0 +1,210 @@
+//! Backend de Brisa: cada pestaña es una sesión con su propio pseudo-terminal
+//! (ConPTY en Windows). La salida se envía al frontend por un `Channel` de Tauri,
+//! que es más rápido que los eventos globales.
+
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use serde::Serialize;
+use std::{
+    collections::HashMap,
+    io::{Read, Write},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        mpsc, Arc, Mutex,
+    },
+    thread,
+    time::Duration,
+};
+use tauri::{ipc::Channel, Manager, RunEvent, State};
+
+struct Session {
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+}
+
+#[derive(Default)]
+struct Sessions {
+    map: Mutex<HashMap<u32, Session>>,
+    next_id: AtomicU32,
+}
+
+impl Sessions {
+    fn take(&self, id: u32) -> Option<Session> {
+        self.map.lock().ok()?.remove(&id)
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "event", content = "data", rename_all = "camelCase")]
+enum PtyEvent {
+    Output(String),
+    Exit(Option<u32>),
+}
+
+fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+/// Decodifica todo el UTF-8 completo de `pending` y deja en el búfer
+/// cualquier secuencia multibyte que haya quedado cortada entre dos lecturas.
+fn drain_utf8(pending: &mut Vec<u8>) -> String {
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(pending) {
+            Ok(s) => {
+                out.push_str(s);
+                pending.clear();
+                return out;
+            }
+            Err(e) => {
+                let valid = e.valid_up_to();
+                out.push_str(std::str::from_utf8(&pending[..valid]).unwrap_or_default());
+                match e.error_len() {
+                    // Secuencia incompleta al final: esperar a la siguiente lectura.
+                    None => {
+                        pending.drain(..valid);
+                        return out;
+                    }
+                    Some(len) => {
+                        out.push('\u{FFFD}');
+                        pending.drain(..valid + len);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn default_shell() -> CommandBuilder {
+    if cfg!(windows) {
+        let mut cmd = CommandBuilder::new("powershell.exe");
+        cmd.arg("-NoLogo");
+        cmd
+    } else {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
+        let mut cmd = CommandBuilder::new(shell);
+        cmd.arg("-l");
+        cmd
+    }
+}
+
+#[tauri::command]
+fn pty_spawn(
+    state: State<'_, Arc<Sessions>>,
+    cols: u16,
+    rows: u16,
+    on_event: Channel<PtyEvent>,
+) -> Result<u32, String> {
+    let pair = native_pty_system()
+        .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+        .map_err(err)?;
+
+    let mut cmd = default_shell();
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        cmd.cwd(home);
+    }
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd.env("TERM_PROGRAM", "Brisa");
+
+    let mut child = pair.slave.spawn_command(cmd).map_err(err)?;
+    drop(pair.slave);
+
+    let killer = child.clone_killer();
+    let mut reader = pair.master.try_clone_reader().map_err(err)?;
+    let writer = pair.master.take_writer().map_err(err)?;
+
+    let id = state.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+    state
+        .map
+        .lock()
+        .map_err(err)?
+        .insert(id, Session { master: pair.master, writer, killer });
+
+    // Hilo lector: PTY -> frontend.
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let out = on_event.clone();
+    thread::spawn(move || {
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut pending = Vec::new();
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    pending.extend_from_slice(&buf[..n]);
+                    let text = drain_utf8(&mut pending);
+                    if !text.is_empty() && out.send(PtyEvent::Output(text)).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = done_tx.send(());
+    });
+
+    // Hilo vigilante: cuando el proceso termina, cierra el PTY, espera a que se
+    // vacíe la salida pendiente y avisa al frontend.
+    let sessions = state.inner().clone();
+    thread::spawn(move || {
+        let code = child.wait().ok().map(|s| s.exit_code());
+        drop(sessions.take(id)); // cerrar el PTY fuera del lock
+        let _ = done_rx.recv_timeout(Duration::from_secs(2));
+        let _ = on_event.send(PtyEvent::Exit(code));
+    });
+
+    Ok(id)
+}
+
+#[tauri::command]
+fn pty_write(state: State<'_, Arc<Sessions>>, id: u32, data: String) -> Result<(), String> {
+    let mut map = state.map.lock().map_err(err)?;
+    if let Some(s) = map.get_mut(&id) {
+        s.writer.write_all(data.as_bytes()).map_err(err)?;
+        s.writer.flush().map_err(err)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn pty_resize(state: State<'_, Arc<Sessions>>, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+    let map = state.map.lock().map_err(err)?;
+    if let Some(s) = map.get(&id) {
+        s.master
+            .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+            .map_err(err)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn pty_kill(state: State<'_, Arc<Sessions>>, id: u32) -> Result<(), String> {
+    let mut map = state.map.lock().map_err(err)?;
+    if let Some(s) = map.get_mut(&id) {
+        let _ = s.killer.kill();
+    }
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let sessions = Arc::new(Sessions::default());
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(sessions)
+        .invoke_handler(tauri::generate_handler![pty_spawn, pty_write, pty_resize, pty_kill])
+        .build(tauri::generate_context!())
+        .expect("no se pudo iniciar Brisa")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                // No dejar shells huérfanos al cerrar la ventana.
+                let state = app.state::<Arc<Sessions>>();
+                if let Ok(mut map) = state.map.lock() {
+                    for (_, mut s) in map.drain() {
+                        let _ = s.killer.kill();
+                    }
+                };
+            }
+        });
+}
