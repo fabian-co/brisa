@@ -20,6 +20,8 @@ import "@fontsource/victor-mono/400.css";
 import "@fontsource/victor-mono/700.css";
 
 import { invoke } from "@tauri-apps/api/core";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { getShells, shellBadge } from "./shells.js";
 
 /** Fuentes de programación incluidas dentro de la app (funcionan sin instalar nada). */
 export const BUNDLED_FONTS = [
@@ -45,6 +47,8 @@ export const DEFAULTS = {
   cursorStyle: "bar",
   cursorBlink: true,
   copyOnSelect: true,
+  defaultShell: "powershell",
+  mcpEnabled: true,
 };
 
 const KEY = "brisa.settings";
@@ -136,11 +140,21 @@ export function isSettingsOpen() {
   return panel.classList.contains("open");
 }
 
-export function openSettings() {
+/** Abre el panel; con `sectionId` se desplaza a esa sección (p. ej. "shell"). */
+export function openSettings(sectionId) {
   render();
   panel.classList.add("open");
   panel.setAttribute("aria-hidden", "false");
-  panel.querySelector(".font-item.selected")?.scrollIntoView({ block: "nearest" });
+  const body = panel.querySelector(".settings-body");
+  const target = sectionId && panel.querySelector(`[data-section="${sectionId}"]`);
+  if (target) {
+    body.scrollTop += target.getBoundingClientRect().top - body.getBoundingClientRect().top - 8;
+    target.classList.remove("flash");
+    void target.offsetWidth; // reiniciar la animación
+    target.classList.add("flash");
+  } else {
+    body.scrollTop = 0;
+  }
 }
 
 export function closeSettings() {
@@ -255,10 +269,70 @@ function toggle({ label, hint, key }) {
 
 function section(title, ...children) {
   const s = document.createElement("section");
+  if (typeof children[0] === "string") s.dataset.section = children.shift();
   const h = document.createElement("h3");
   h.textContent = title;
   s.append(h, ...children);
   return s;
+}
+
+function shellList() {
+  const list = document.createElement("div");
+  list.className = "font-list";
+  getShells().then((shells) => {
+    list.replaceChildren(
+      ...shells.map((sh) => {
+        const item = document.createElement("button");
+        item.className = "font-item shell-item" + (settings.defaultShell === sh.id ? " selected" : "");
+        const text = document.createElement("span");
+        text.className = "shell-text";
+        text.innerHTML = `<span class="font-name"></span><span class="font-note"></span>`;
+        text.querySelector(".font-name").textContent = sh.name;
+        text.querySelector(".font-note").textContent = sh.program;
+        item.append(shellBadge(sh), text);
+        item.addEventListener("click", () => {
+          settings.defaultShell = sh.id;
+          list.querySelectorAll(".selected").forEach((el) => el.classList.remove("selected"));
+          item.classList.add("selected");
+          commit();
+        });
+        return item;
+      }),
+    );
+  });
+  return list;
+}
+
+function mcpBlock() {
+  const box = document.createElement("div");
+  box.className = "mcp-box";
+  invoke("mcp_info")
+    .then((info) => {
+      const cmd = `claude mcp add --transport http brisa ${info.url} --header "Authorization: Bearer ${info.token}"`;
+      const status = info.error
+        ? `<span class="mcp-dot off"></span>${info.error}`
+        : settings.mcpEnabled
+          ? `<span class="mcp-dot on"></span>Escuchando en <code>${info.url}</code>`
+          : `<span class="mcp-dot off"></span>Desactivado`;
+      box.innerHTML = `
+        <p class="setting-hint mcp-status">${status}</p>
+        <p class="setting-hint">Permite que Claude Code u otro agente vea tus pestañas, escriba en ellas y lea su pantalla. Solo acepta conexiones de este equipo con el token.</p>
+        <div class="mcp-actions">
+          <button class="mcp-btn" data-copy="cmd">Copiar comando para Claude Code</button>
+          <button class="mcp-btn ghost" data-copy="token">Copiar token</button>
+        </div>`;
+      box.querySelector('[data-copy="cmd"]').addEventListener("click", () => copyToast(cmd, "Comando copiado"));
+      box.querySelector('[data-copy="token"]').addEventListener("click", () => copyToast(info.token, "Token copiado"));
+    })
+    .catch(() => {
+      box.innerHTML = `<p class="setting-hint">No se pudo consultar el servidor MCP.</p>`;
+    });
+  return box;
+}
+
+async function copyToast(text, msg) {
+  await writeText(text).catch(() => {});
+  document.dispatchEvent(new CustomEvent("brisa:toast", { detail: msg }));
 }
 
 function render() {
@@ -295,9 +369,23 @@ function render() {
     "Los iconos de <b>Nerd Fonts</b> (carpetas, git, lenguajes…) ya vienen incluidos y " +
     "funcionan con cualquier fuente, así que temas de prompt como Oh My Posh o Starship se ven bien.";
 
+  const mcpToggle = toggle({
+    label: "Servidor MCP",
+    hint: "Controlar Brisa desde agentes por MCP",
+    key: "mcpEnabled",
+  });
+  let mcpInfo = mcpBlock();
+  mcpToggle.querySelector("input").addEventListener("change", () =>
+    setTimeout(() => {
+      const fresh = mcpBlock();
+      mcpInfo.replaceWith(fresh);
+      mcpInfo = fresh;
+    }, 50),
+  );
+
   body.replaceChildren(
-    preview,
-    section("Fuente", bundledList),
+    section("Terminal predeterminada", "shell", shellList()),
+    section("Fuente", preview, bundledList),
     section("En tu sistema", systemList),
     section(
       "Texto",
@@ -314,6 +402,7 @@ function render() {
       "Portapapeles",
       toggle({ label: "Copiar al seleccionar", hint: "Copia el texto en cuanto lo seleccionas con el ratón", key: "copyOnSelect" }),
     ),
+    section("MCP", "mcp", mcpToggle, mcpInfo),
     nerdInfo,
   );
   updatePreview();

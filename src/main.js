@@ -6,7 +6,8 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { invoke, Channel } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -18,7 +19,9 @@ import {
   isSettingsOpen,
   closeSettings,
   toggleSettings,
+  openSettings,
 } from "./settings.js";
+import { getShells, resolveShell, shellBadge } from "./shells.js";
 
 const appWindow = getCurrentWindow();
 const tabsEl = document.getElementById("tabs");
@@ -59,7 +62,12 @@ let active = null;
 
 // ───────────────────────── sesiones ─────────────────────────
 
-async function newSession() {
+/**
+ * Abre una pestaña. `shellId` elige la shell (por defecto la de configuración),
+ * `cwd` el directorio inicial y `focus` si se muestra al crearla.
+ */
+async function newSession({ shellId, cwd, focus = true } = {}) {
+  const shell = await resolveShell(shellId || settings.defaultShell);
   const pane = document.createElement("div");
   pane.className = "pane";
   panesEl.appendChild(pane);
@@ -83,9 +91,25 @@ async function newSession() {
     }),
   );
 
-  const s = { id: null, term, fit, pane, title: "PowerShell", alive: true };
+  const s = {
+    id: null,
+    term,
+    fit,
+    pane,
+    shell,
+    title: shell.name,
+    alive: true,
+    // actividad: "idle" | "busy" (trabajando) | "done" (terminó, sin ver)
+    state: "idle",
+    lastOut: 0,
+    burstStart: 0,
+    lastInput: 0,
+    ignoreUntil: performance.now() + 2000, // arranque de la shell
+    quietTimer: 0,
+  };
   sessions.push(s);
-  activate(s);
+  if (focus || !active) activate(s);
+  else renderTabs();
 
   term.open(pane);
   try {
@@ -97,12 +121,19 @@ async function newSession() {
   }
   fit.fit();
 
-  term.onData((data) => send(s, data));
+  term.onData((data) => {
+    s.lastInput = performance.now();
+    if (s.state === "done") setState(s, "idle");
+    send(s, data);
+  });
   term.onResize(({ cols, rows }) => {
+    s.ignoreUntil = performance.now() + 800; // el redibujado tras redimensionar no es "trabajo"
     if (s.id) invoke("pty_resize", { id: s.id, cols, rows }).catch(() => {});
   });
   term.onTitleChange((t) => {
-    s.title = cleanTitle(t);
+    const title = cleanTitle(t, s.shell.name);
+    if (title === s.title) return; // Claude Code anima el título: no redibujar por eso
+    s.title = title;
     renderTabs();
   });
 
@@ -125,13 +156,16 @@ async function newSession() {
 
   const channel = new Channel();
   channel.onmessage = (msg) => {
-    if (msg.event === "output") term.write(msg.data);
+    if (msg.event === "output") {
+      term.write(msg.data);
+      noteOutput(s);
+    }
     else if (msg.event === "exit") removeSession(s);
   };
 
   const { cols, rows } = term;
   try {
-    s.id = await invoke("pty_spawn", { cols, rows, onEvent: channel });
+    s.id = await invoke("pty_spawn", { cols, rows, shell, cwd: cwd || null, onEvent: channel });
     if (s.queue) {
       send(s, s.queue);
       s.queue = "";
@@ -143,11 +177,13 @@ async function newSession() {
     term.write(`\r\n\x1b[31mNo se pudo iniciar la shell: ${err}\x1b[0m\r\n`);
   }
   renderTabs();
-  term.focus();
+  if (s === active) term.focus();
+  return s;
 }
 
 function activate(s) {
   active = s;
+  if (s.state === "done") s.state = "idle"; // ya lo está viendo
   for (const x of sessions) x.pane.classList.toggle("active", x === s);
   renderTabs();
   requestAnimationFrame(() => {
@@ -165,6 +201,7 @@ function closeSession(s) {
 function removeSession(s) {
   if (!s.alive) return;
   s.alive = false;
+  clearTimeout(s.quietTimer);
   const idx = sessions.indexOf(s);
   sessions.splice(idx, 1);
   s.term.dispose();
@@ -201,11 +238,42 @@ function safeFit(s) {
   }
 }
 
-function cleanTitle(t) {
-  t = (t || "").trim();
+function cleanTitle(t, fallback = "PowerShell") {
+  // Quitar el spinner/estrella con que Claude Code prefija el título (ya mostramos el nuestro).
+  t = (t || "").replace(/^[⠀-⣿✢-✽·*•\s]+/u, "").trim();
   if (/[\\/]/.test(t) && /\.exe$/i.test(t)) t = t.split(/[\\/]/).pop().replace(/\.exe$/i, "");
   if (/^powershell$/i.test(t)) t = "PowerShell";
-  return t || "PowerShell";
+  return t || fallback;
+}
+
+// ───────────────────────── actividad de las pestañas ─────────────────────────
+
+const BUSY_AFTER = 1200; // ms de salida continua para considerar que está trabajando
+const BURST_GAP = 1000; // un silencio mayor corta la ráfaga
+const DONE_AFTER = 2500; // silencio tras trabajar => terminado
+const ECHO_WINDOW = 250; // salida justo después de teclear = eco, no trabajo
+
+function noteOutput(s) {
+  const now = performance.now();
+  const gap = now - s.lastOut;
+  s.lastOut = now;
+  if (now < s.ignoreUntil || now - s.lastInput < ECHO_WINDOW) return;
+  if (gap > BURST_GAP) s.burstStart = now;
+
+  if (s.state !== "busy" && now - s.burstStart >= BUSY_AFTER) setState(s, "busy");
+  if (s.state === "busy") {
+    clearTimeout(s.quietTimer);
+    s.quietTimer = setTimeout(() => s.alive && setState(s, "done"), DONE_AFTER);
+  }
+}
+
+function setState(s, state) {
+  if (s.state === state) return;
+  s.state = state;
+  renderTabs();
+  if (state === "done" && !document.hasFocus()) {
+    appWindow.requestUserAttention(UserAttentionType.Informational).catch(() => {});
+  }
 }
 
 // ───────────────────────── portapapeles ─────────────────────────
@@ -239,6 +307,7 @@ async function paste(s) {
 }
 
 let toastTimer;
+document.addEventListener("brisa:toast", (e) => toast(e.detail));
 function toast(msg) {
   toastEl.innerHTML = '<svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></svg>';
   toastEl.append(msg);
@@ -262,6 +331,7 @@ function applySettings() {
     for (const [k, v] of Object.entries(opts)) if (s.term.options[k] !== v) s.term.options[k] = v;
   }
   if (active) safeFit(active);
+  invoke("mcp_set_enabled", { enabled: settings.mcpEnabled }).catch(() => {});
 }
 
 // ───────────────────────── pestañas ─────────────────────────
@@ -270,8 +340,11 @@ function renderTabs() {
   tabsEl.replaceChildren(
     ...sessions.map((s, i) => {
       const tab = document.createElement("div");
-      tab.className = "tab" + (s === active ? " active" : "");
-      tab.title = s.title;
+      tab.className = "tab" + (s === active ? " active" : "") + (s.state !== "idle" ? ` ${s.state}` : "");
+      tab.title = s.state === "busy" ? `${s.title} — trabajando…` : s.state === "done" ? `${s.title} — terminó` : s.title;
+
+      const status = document.createElement("span");
+      status.className = "tab-status";
 
       const label = document.createElement("span");
       label.className = "tab-title";
@@ -286,7 +359,7 @@ function renderTabs() {
         closeSession(s);
       });
 
-      tab.append(label, close);
+      tab.append(status, label, close);
       tab.addEventListener("mousedown", (e) => {
         if (e.button === 1) {
           e.preventDefault();
@@ -299,6 +372,70 @@ function renderTabs() {
   );
 }
 
+// ───────────────────────── menú de shells ─────────────────────────
+
+const menuBtn = document.getElementById("shell-menu-btn");
+const menuEl = document.getElementById("shell-menu");
+
+function isMenuOpen() {
+  return menuEl.classList.contains("open");
+}
+
+function closeMenu() {
+  menuEl.classList.remove("open");
+  menuBtn.classList.remove("on");
+}
+
+async function openMenu() {
+  const shells = await getShells();
+  const items = shells.map((sh) => {
+    const b = document.createElement("button");
+    b.className = "menu-item";
+    const name = document.createElement("span");
+    name.className = "menu-name";
+    name.textContent = sh.name;
+    b.append(shellBadge(sh), name);
+    if (sh.id === settings.defaultShell) {
+      const tag = document.createElement("span");
+      tag.className = "menu-tag";
+      tag.textContent = "Predeterminada";
+      b.appendChild(tag);
+    }
+    b.addEventListener("click", () => {
+      closeMenu();
+      newSession({ shellId: sh.id });
+    });
+    return b;
+  });
+
+  const sep = document.createElement("div");
+  sep.className = "menu-sep";
+  const cfg = document.createElement("button");
+  cfg.className = "menu-item menu-config";
+  cfg.innerHTML =
+    '<svg viewBox="0 0 16 16"><path d="M3 4.5h6M12 4.5h1M3 11.5h1M7 11.5h6"/><circle cx="10.5" cy="4.5" r="1.5"/><circle cx="5.5" cy="11.5" r="1.5"/></svg><span class="menu-name">Elegir terminal predeterminada…</span>';
+  cfg.addEventListener("click", () => {
+    closeMenu();
+    openSettings("shell");
+  });
+
+  menuEl.replaceChildren(...items, sep, cfg);
+  const r = menuBtn.getBoundingClientRect();
+  menuEl.style.left = `${Math.max(8, r.left - 4)}px`;
+  menuEl.style.top = `${r.bottom + 6}px`;
+  menuEl.classList.add("open");
+  menuBtn.classList.add("on");
+}
+
+menuBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  isMenuOpen() ? closeMenu() : openMenu();
+});
+window.addEventListener("mousedown", (e) => {
+  if (isMenuOpen() && !menuEl.contains(e.target) && !menuBtn.contains(e.target)) closeMenu();
+});
+window.addEventListener("blur", closeMenu);
+
 // ───────────────────────── atajos ─────────────────────────
 
 window.addEventListener(
@@ -307,9 +444,17 @@ window.addEventListener(
     const k = e.key.toLowerCase();
     const ctrl = e.ctrlKey && !e.altKey && !e.metaKey;
 
+    if (isMenuOpen() && k === "escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMenu();
+      return;
+    }
+
     if (ctrl && k === ",") {
       e.preventDefault();
       e.stopPropagation();
+      closeMenu();
       toggleSettings();
       if (!isSettingsOpen()) active?.term.focus();
       return;
@@ -401,10 +546,163 @@ window.addEventListener("focus", () => {
   if (!isSettingsOpen()) active?.term.focus();
 });
 
+// ───────────────────────── MCP ─────────────────────────
+
+const KEYS = {
+  enter: "\r",
+  return: "\r",
+  tab: "\t",
+  "shift+tab": "\x1b[Z",
+  esc: "\x1b",
+  escape: "\x1b",
+  backspace: "\x7f",
+  delete: "\x1b[3~",
+  up: "\x1b[A",
+  down: "\x1b[B",
+  right: "\x1b[C",
+  left: "\x1b[D",
+  home: "\x1b[H",
+  end: "\x1b[F",
+  pageup: "\x1b[5~",
+  pagedown: "\x1b[6~",
+  space: " ",
+};
+
+function keySequence(name) {
+  const k = String(name).trim().toLowerCase();
+  if (KEYS[k]) return KEYS[k];
+  let m = k.match(/^ctrl\+([a-z])$/);
+  if (m) return String.fromCharCode(m[1].charCodeAt(0) - 96);
+  m = k.match(/^alt\+(.+)$/);
+  if (m) return "\x1b" + (KEYS[m[1]] || m[1]);
+  throw new Error(`Tecla desconocida: ${name}`);
+}
+
+function findSession(id) {
+  const s = sessions.find((x) => x.id === Number(id));
+  if (!s) throw new Error(`No existe la sesión ${id}. Usa list_sessions para ver las abiertas.`);
+  return s;
+}
+
+function sessionInfo(s) {
+  return {
+    session_id: s.id,
+    title: s.title,
+    shell: s.shell.name,
+    state: s.state,
+    active: s === active,
+    cols: s.term.cols,
+    rows: s.term.rows,
+  };
+}
+
+function screenText(s, scrollback = 0) {
+  const buf = s.term.buffer.active;
+  const end = buf.baseY + s.term.rows;
+  const start = Math.max(0, buf.baseY - Math.min(Number(scrollback) || 0, 5000));
+  const lines = [];
+  for (let i = start; i < end; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? "");
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  const header = `[sesión ${s.id} · ${s.title} · ${s.shell.name} · estado ${s.state} · cursor fila ${buf.cursorY + 1}, col ${buf.cursorX + 1}]`;
+  return `${header}\n${lines.join("\n")}`;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const mcpTools = {
+  list_sessions: () => sessions.filter((s) => s.id).map(sessionInfo),
+
+  list_shells: async () => ({
+    default: settings.defaultShell,
+    shells: (await getShells()).map(({ id, name, program }) => ({ id, name, program })),
+  }),
+
+  create_session: async ({ shell, cwd, focus = true }) => {
+    if (shell && !(await getShells()).some((sh) => sh.id === shell)) {
+      throw new Error(`Shell desconocida: ${shell}. Usa list_shells.`);
+    }
+    const s = await newSession({ shellId: shell, cwd, focus });
+    if (!s.id) throw new Error("No se pudo iniciar la shell");
+    return sessionInfo(s);
+  },
+
+  send_text: async ({ session_id, text, enter = true }) => {
+    const s = findSession(session_id);
+    if (typeof text !== "string") throw new Error("text debe ser texto");
+    if (text.includes("\n")) s.term.paste(text); // pegado entre corchetes: no se ejecuta línea a línea
+    else if (text) send(s, text);
+    if (enter) {
+      await sleep(60);
+      send(s, "\r");
+    }
+    return `Enviado a la sesión ${s.id}.`;
+  },
+
+  send_keys: async ({ session_id, keys }) => {
+    const s = findSession(session_id);
+    if (!Array.isArray(keys) || !keys.length) throw new Error("keys debe ser una lista de teclas");
+    const seqs = keys.map(keySequence); // valida todas antes de enviar
+    for (const seq of seqs) {
+      send(s, seq);
+      await sleep(30);
+    }
+    return `Teclas enviadas a la sesión ${s.id}: ${keys.join(", ")}`;
+  },
+
+  read_screen: ({ session_id, scrollback = 0 }) => screenText(findSession(session_id), scrollback),
+
+  wait_for_idle: async ({ session_id, quiet_ms = 1500, timeout_ms = 60000 }) => {
+    const s = findSession(session_id);
+    const quiet = Math.min(Math.max(Number(quiet_ms) || 1500, 200), 60000);
+    const limit = Math.min(Math.max(Number(timeout_ms) || 60000, 1000), 300000);
+    const t0 = performance.now();
+    await sleep(Math.min(quiet, 300)); // dar tiempo a que empiece a responder
+    while (s.alive && performance.now() - s.lastOut < quiet) {
+      if (performance.now() - t0 > limit) {
+        return `Sigue ocupada tras ${Math.round(limit / 1000)} s.\n${screenText(s)}`;
+      }
+      await sleep(100);
+    }
+    if (!s.alive) return `La sesión ${session_id} se cerró.`;
+    return `Inactiva tras ${((performance.now() - t0) / 1000).toFixed(1)} s.\n${screenText(s)}`;
+  },
+
+  focus_session: ({ session_id }) => {
+    activate(findSession(session_id));
+    return `Sesión ${session_id} activa.`;
+  },
+
+  close_session: ({ session_id }) => {
+    const s = findSession(session_id);
+    if (sessions.length === 1) throw new Error("No se puede cerrar la última pestaña.");
+    closeSession(s);
+    return `Sesión ${session_id} cerrada.`;
+  },
+};
+
+listen("mcp://call", async ({ payload }) => {
+  const { reqId, name, args } = payload;
+  let result;
+  let isError = false;
+  try {
+    const out = await mcpTools[name](args || {});
+    result = typeof out === "string" ? out : JSON.stringify(out, null, 2);
+  } catch (err) {
+    result = err?.message || String(err);
+    isError = true;
+  }
+  invoke("mcp_reply", { reqId, result, isError }).catch(() => {});
+});
+
+// Menú contextual "Abrir en Brisa" con Brisa ya abierta: pestaña nueva en esa carpeta.
+listen("brisa://open-dir", ({ payload }) => newSession({ cwd: payload }));
+
 // ───────────────────────── inicio ─────────────────────────
 
 (async () => {
   await ensureFontLoaded();
   syncMaxIcon();
-  newSession();
+  invoke("mcp_set_enabled", { enabled: settings.mcpEnabled }).catch(() => {});
+  const cwd = await invoke("take_initial_cwd").catch(() => null);
+  newSession({ cwd });
 })();

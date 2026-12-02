@@ -11,6 +11,9 @@
       <button id="new-tab" class="icon-btn" title="Nueva sesión (Ctrl+Shift+T)" aria-label="Nueva sesión">
         <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" /></svg>
       </button>
+      <button id="shell-menu-btn" class="icon-btn" aria-label="Elegir terminal">
+        <svg viewBox="0 0 16 16"><path d="M5 6.5l3 3 3-3" /></svg>
+      </button>
       <div class="drag-fill" data-tauri-drag-region></div>
       <button id="open-settings" class="icon-btn" title="Configuración (Ctrl+,)" aria-label="Configuración">
         <svg viewBox="0 0 16 16"><path d="M3 4.5h6M12 4.5h1M3 11.5h1M7 11.5h6" /><circle cx="10.5" cy="4.5" r="1.5" /><circle cx="5.5" cy="11.5" r="1.5" /></svg>
@@ -38,6 +41,7 @@
       </header>
       <div class="settings-body"></div>
     </aside>
+    <div id="shell-menu" role="menu"></div>
     <div id="toast" role="status"></div>
     <script type="module" src="/src/main.js"></script>
   </body>

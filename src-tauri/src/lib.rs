@@ -14,7 +14,10 @@ use std::{
     thread,
     time::Duration,
 };
-use tauri::{ipc::Channel, Manager, RunEvent, State};
+use tauri::{ipc::Channel, Emitter, Manager, RunEvent, State};
+
+mod mcp;
+mod shells;
 
 struct Session {
     master: Box<dyn MasterPty + Send>,
@@ -75,33 +78,35 @@ fn drain_utf8(pending: &mut Vec<u8>) -> String {
     }
 }
 
-fn default_shell() -> CommandBuilder {
-    if cfg!(windows) {
-        let mut cmd = CommandBuilder::new("powershell.exe");
-        cmd.arg("-NoLogo");
-        cmd
-    } else {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
-        let mut cmd = CommandBuilder::new(shell);
-        cmd.arg("-l");
-        cmd
-    }
-}
-
 #[tauri::command]
 fn pty_spawn(
     state: State<'_, Arc<Sessions>>,
     cols: u16,
     rows: u16,
+    shell: Option<shells::Shell>,
+    cwd: Option<String>,
     on_event: Channel<PtyEvent>,
 ) -> Result<u32, String> {
     let pair = native_pty_system()
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
         .map_err(err)?;
 
-    let mut cmd = default_shell();
-    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        cmd.cwd(home);
+    let shell = shell.unwrap_or_else(shells::fallback);
+    let mut cmd = CommandBuilder::new(&shell.program);
+    cmd.args(&shell.args);
+
+    let cwd = cwd.filter(|d| std::path::Path::new(d).is_dir());
+    match &cwd {
+        Some(dir) => cmd.cwd(dir),
+        None => {
+            if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+                cmd.cwd(home);
+            }
+            // En WSL, sin directorio explícito, empezar en el home de Linux.
+            if shell.kind == "wsl" {
+                cmd.args(["--cd", "~"]);
+            }
+        }
     }
     // Variables heredadas de quien lanzó Brisa (otra terminal, Claude Code…) que
     // apagarían los colores o confundirían a las apps de la sesión.
@@ -119,6 +124,9 @@ fn pty_spawn(
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "Brisa");
+    for (k, v) in &shell.env {
+        cmd.env(k, v);
+    }
 
     let mut child = pair.slave.spawn_command(cmd).map_err(err)?;
     drop(pair.slave);
@@ -198,6 +206,34 @@ fn pty_kill(state: State<'_, Arc<Sessions>>, id: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Directorio pedido por línea de comandos: `brisa.exe --cwd "C:\ruta"` (menú contextual).
+fn cli_cwd(mut args: impl Iterator<Item = String>) -> Option<String> {
+    let mut found = None;
+    while let Some(a) = args.next() {
+        if a == "--cwd" {
+            found = args.next();
+            break;
+        } else if !a.starts_with('-') {
+            found = Some(a);
+            break;
+        }
+    }
+    // `"%V"` en la raíz de una unidad llega como `C:"` (la \ escapa la comilla).
+    let mut dir = found?.trim().trim_matches('"').to_string();
+    if dir.ends_with(':') {
+        dir.push('\\');
+    }
+    std::path::Path::new(&dir).is_dir().then_some(dir)
+}
+
+struct InitialCwd(Mutex<Option<String>>);
+
+/// Directorio con el que se abrió Brisa; solo lo usa la primera pestaña.
+#[tauri::command]
+fn take_initial_cwd(state: State<'_, InitialCwd>) -> Option<String> {
+    state.0.lock().ok()?.take()
+}
+
 /// Palabras de estilo que Windows añade al nombre de cada archivo de fuente
 /// ("Consolas Bold (TrueType)") y que no forman parte de la familia.
 const FONT_STYLES: &[&str] = &[
@@ -245,10 +281,37 @@ pub fn run() {
     let sessions = Arc::new(Sessions::default());
 
     tauri::Builder::default()
+        // Una sola instancia: abrir Brisa otra vez (p. ej. desde el menú contextual)
+        // abre una pestaña nueva en la ventana existente.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+            if let Some(dir) = cli_cwd(argv.into_iter().skip(1)) {
+                let _ = app.emit("brisa://open-dir", dir);
+            }
+        }))
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .manage(sessions)
-        .invoke_handler(tauri::generate_handler![pty_spawn, pty_write, pty_resize, pty_kill, list_system_fonts])
+        .manage(InitialCwd(Mutex::new(cli_cwd(std::env::args().skip(1)))))
+        .setup(|app| {
+            let token = mcp::load_or_create_token(app.handle());
+            let server = Arc::new(mcp::Mcp::new(token));
+            app.manage(server.clone());
+            mcp::start(app.handle().clone(), server);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![pty_spawn, pty_write, pty_resize,
+            pty_kill,
+            list_system_fonts,
+            take_initial_cwd,
+            shells::list_shells,
+            mcp::mcp_reply,
+            mcp::mcp_info,
+            mcp::mcp_set_enabled
+        ])
         .build(tauri::generate_context!())
         .expect("no se pudo iniciar Brisa")
         .run(|app, event| {

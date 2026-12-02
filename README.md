@@ -2,6 +2,12 @@
 
 A minimalist terminal for Windows built with Rust + Tauri 2 + xterm.js (WebGL).
 
+- Sessions in tabs with any installed shell: PowerShell, PowerShell 7, CMD, Git Bash, MSYS2, Nushell and WSL distributions.
+- Activity indicator per tab: an animated ring while a process (e.g. Claude Code) is working, and a green dot when it finishes.
+- Settings (`Ctrl+,`): default shell, 9 bundled programming fonts plus installed ones, Nerd Font icons, text size, cursor, copy on select and MCP.
+- **"Abrir en Brisa"** in the Explorer context menu (folders, folder background and drives). If Brisa is already open, it opens a new tab.
+- **MCP server** so agents (Claude Code, etc.) can manage the terminal.
+
 ## Shortcuts
 
 | Action | Shortcut |
@@ -10,17 +16,31 @@ A minimalist terminal for Windows built with Rust + Tauri 2 + xterm.js (WebGL).
 | Interrupt / quit Claude Code | `Ctrl+C` with **no** selection |
 | Paste | `Ctrl+V` · `Ctrl+Shift+V` · right-click |
 | New line in Claude Code | `Shift+Enter` |
-| New session | `Ctrl+Shift+T` · `+` button |
+| New session (default shell) | `Ctrl+Shift+T` · `+` button |
+| New session with another shell | arrow next to `+` |
 | Close session | `Ctrl+Shift+W` · middle-click on the tab |
 | Switch session | `Ctrl+Tab` / `Ctrl+Shift+Tab` · `Ctrl+1..9` |
+| Settings | `Ctrl+,` |
 | Font size | `Ctrl` + wheel · `Ctrl +` / `Ctrl -` · `Ctrl+0` |
 | Open link | `Ctrl` + click |
+
+## MCP
+
+Brisa listens on `http://127.0.0.1:7823/mcp` (Streamable HTTP transport). It only accepts local
+connections that carry the token (`%APPDATA%\dev.brisa.terminal\mcp-token.txt`) and rejects requests
+coming from browsers. In Settings → MCP there is a button that copies the command to add it to Claude Code:
+
+```bash
+claude mcp add --transport http brisa http://127.0.0.1:7823/mcp --header "Authorization: Bearer <token>"
+```
+
+Tools: `list_sessions`, `list_shells`, `create_session`, `send_text`, `send_keys`, `read_screen`,
+`wait_for_idle`, `focus_session`, `close_session`.
 
 ## Development
 
 ```bash
 npm install
 npm run tauri dev                        # development with hot reload
-npm run tauri build -- --no-bundle       # src-tauri/target/release/brisa.exe
-npm run tauri build                      # NSIS installer
+npm run tauri build                      # NSIS installer (includes the context menu)
 ```
