@@ -20,6 +20,7 @@ import "@fontsource/victor-mono/400.css";
 import "@fontsource/victor-mono/700.css";
 
 import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { getShells, shellBadge } from "./shells.js";
 
@@ -335,6 +336,17 @@ async function copyToast(text, msg) {
   document.dispatchEvent(new CustomEvent("brisa:toast", { detail: msg }));
 }
 
+/** Pie del panel con la versión instalada (la de tauri.conf.json). */
+function versionInfo() {
+  const p = document.createElement("p");
+  p.className = "setting-hint app-version";
+  p.textContent = "Brisa";
+  getVersion()
+    .then((v) => (p.textContent = `Brisa v${v}`))
+    .catch(() => {});
+  return p;
+}
+
 function render() {
   const body = panel.querySelector(".settings-body");
 
@@ -404,6 +416,7 @@ function render() {
     ),
     section("MCP", "mcp", mcpToggle, mcpInfo),
     nerdInfo,
+    versionInfo(),
   );
   updatePreview();
 }
