@@ -39,6 +39,17 @@ claude mcp add --transport http brisa http://127.0.0.1:7823/mcp --header "Author
 Tools: `list_sessions`, `list_shells`, `create_session`, `send_text`, `send_keys`, `read_screen`,
 `wait_for_idle`, `focus_session`, `close_session`.
 
+## Startup time
+
+Every launch writes a breakdown of where the time went to
+`%APPDATA%\dev.brisa.terminal\startup.log` (from the moment Windows creates the process until
+the active tab shows its prompt), and appends a one-line summary to `startup-history.log` to
+compare runs. It is also printed to the WebView console.
+
+To start fast, Brisa launches the active tab's shell from Rust while WebView2 is still creating
+the window. The page remembers which tab will be active next time in `boot.json` (same folder) and
+adopts that shell if the shell and folder match; otherwise it is discarded and a new one is started.
+
 ## Development
 
 ```bash

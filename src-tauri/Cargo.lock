@@ -315,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "brisa"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "arboard",
  "getrandom 0.3.4",
@@ -329,6 +329,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tiny_http",
+ "windows-sys 0.59.0",
  "winreg 0.55.0",
 ]
 

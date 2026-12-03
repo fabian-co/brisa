@@ -23,6 +23,10 @@ import {
   openSettings,
 } from "./settings.js";
 import { getShells, resolveShell, shellBadge } from "./shells.js";
+import { mark, trackTab, startupLaunched } from "./startup.js";
+import { warmGpu } from "./gpu.js";
+
+mark("main.js: módulos cargados");
 
 const appWindow = getCurrentWindow();
 const tabsEl = document.getElementById("tabs");
@@ -65,10 +69,13 @@ let active = null;
 
 /**
  * Abre una pestaña. `shellId` elige la shell (por defecto la de configuración),
- * `cwd` el directorio inicial y `focus` si se muestra al crearla.
+ * `cwd` el directorio inicial y `focus` si se muestra al crearla. Con `shell`
+ * ya resuelta, la pestaña se añade sin esperar (al restaurar, en orden). Con
+ * `adopt` (la pestaña activa del arranque) usa la shell que Rust ya lanzó, si
+ * coincide (ver boot.rs).
  */
-async function newSession({ shellId, cwd, focus = true } = {}) {
-  const shell = await resolveShell(shellId || settings.defaultShell);
+async function newSession({ shellId, shell, cwd, focus = true, adopt = false } = {}) {
+  shell ??= await resolveShell(shellId || settings.defaultShell);
   const pane = document.createElement("div");
   pane.className = "pane";
   panesEl.appendChild(pane);
@@ -110,20 +117,15 @@ async function newSession({ shellId, cwd, focus = true } = {}) {
     quietTimer: 0,
   };
   sessions.push(s);
+  s.boot = trackTab(`tab ${sessions.length} (${shell.name})`);
   if (focus || !active) activate(s);
   else renderTabs();
   saveWorkspace();
 
   trackCwd(s);
   term.open(pane);
-  try {
-    const gl = new WebglAddon();
-    gl.onContextLoss(() => gl.dispose());
-    term.loadAddon(gl);
-  } catch {
-    /* sin WebGL: xterm usa el renderer DOM */
-  }
   fit.fit();
+  s.boot?.step("xterm abierto");
 
   term.onData((data) => {
     s.lastInput = performance.now();
@@ -165,13 +167,19 @@ async function newSession({ shellId, cwd, focus = true } = {}) {
     if (msg.event === "output") {
       term.write(msg.data);
       noteOutput(s);
+      s.boot?.output();
     }
     else if (msg.event === "exit") removeSession(s);
   };
 
+  // La shell arranca con el renderer DOM; WebGL se activa cuando ya se ve el
+  // primer prompt (ver gpu.js): despertar la GPU puede congelar la página y la
+  // comunicación con Rust hasta 1,5 s, y así no retrasa la terminal.
   const { cols, rows } = term;
+  if (adopt) bootSize = { cols, rows };
   try {
-    s.id = await invoke("pty_spawn", { cols, rows, shell, cwd: cwd || null, onEvent: channel });
+    s.id = await invoke("pty_spawn", { cols, rows, shell, cwd: cwd || null, adopt, onEvent: channel });
+    s.boot?.step("shell lanzada (pty_spawn)");
     if (s.queue) {
       send(s, s.queue);
       s.queue = "";
@@ -182,9 +190,23 @@ async function newSession({ shellId, cwd, focus = true } = {}) {
   } catch (err) {
     term.write(`\r\n\x1b[31mNo se pudo iniciar la shell: ${err}\x1b[0m\r\n`);
   }
+  firstPromptShown.then(warmGpu).then(() => enableWebgl(s));
   renderTabs();
   if (s === active) term.focus();
   return s;
+}
+
+function enableWebgl(s) {
+  if (!s.alive) return;
+  try {
+    const gl = new WebglAddon();
+    gl.onContextLoss(() => gl.dispose());
+    s.term.loadAddon(gl);
+  } catch {
+    return; /* sin WebGL: se queda el renderer DOM */
+  }
+  safeFit(s); // las celdas de WebGL pueden medir distinto que las del DOM
+  s.boot?.step("WebGL activado");
 }
 
 function activate(s) {
@@ -235,6 +257,7 @@ let lastSaved = "";
 
 function saveWorkspace() {
   if (restoring || !sessions.length) return;
+  saveBootHint();
   const data = JSON.stringify({
     tabs: sessions.map((s) => ({ shell: s.shell.id, cwd: s.cwd })),
     active: Math.max(0, sessions.indexOf(active)),
@@ -242,6 +265,27 @@ function saveWorkspace() {
   if (data === lastSaved) return;
   lastSaved = data;
   localStorage.setItem(WORKSPACE_KEY, data);
+}
+
+// Pista para el próximo arranque: Rust lanza la shell de la pestaña que quedará
+// activa mientras se crea la ventana (ver boot.rs). El tamaño es el que tuvo la
+// pestaña al arrancar, porque la ventana siempre se abre igual.
+let bootSize = null;
+let lastHint = "";
+
+function saveBootHint() {
+  if (!active || !bootSize) return;
+  const restore = settings.startup === "restore";
+  const hint = {
+    shell: restore ? active.shell.id : null,
+    cwd: restore ? active.cwd : null,
+    defaultShell: settings.defaultShell,
+    ...bootSize,
+  };
+  const data = JSON.stringify(hint);
+  if (data === lastHint) return;
+  lastHint = data;
+  invoke("save_boot_hint", { hint }).catch(() => {});
 }
 
 function loadWorkspace() {
@@ -254,12 +298,19 @@ function loadWorkspace() {
   return null;
 }
 
+let promptShown;
+/** Se resuelve con el primer prompt de cualquier pestaña (o a los 3 s, por si la shell no lo informa). */
+const firstPromptShown = new Promise((r) => (promptShown = r));
+setTimeout(() => promptShown(), 3000);
+
 /**
  * Escucha el directorio actual que informa la shell: OSC 9;9 (Windows Terminal,
  * la integración que inyecta Brisa, Oh My Posh) u OSC 7 (Nushell, Starship…).
  */
 function trackCwd(s) {
   const update = (raw) => {
+    s.boot?.prompt(); // cada prompt informa del directorio: el primero marca "lista"
+    promptShown();
     const cwd = normalizeCwd(raw, s.shell.kind);
     if (cwd && cwd !== s.cwd) {
       s.cwd = cwd;
@@ -531,6 +582,7 @@ function applySettings() {
   }
   if (active) safeFit(active);
   invoke("mcp_set_enabled", { enabled: settings.mcpEnabled }).catch(() => {});
+  saveBootHint(); // la shell predeterminada o el modo de inicio pueden haber cambiado
 }
 
 // ───────────────────────── pestañas ─────────────────────────
@@ -915,24 +967,35 @@ listen("brisa://open-dir", ({ payload }) => newSession({ cwd: payload }));
 // ───────────────────────── inicio ─────────────────────────
 
 (async () => {
-  await ensureFontLoaded();
+  const [, shells, cwd] = await Promise.all([
+    ensureFontLoaded(),
+    getShells(),
+    invoke("take_initial_cwd").catch(() => null),
+  ]);
+  mark("fuentes y shells listas");
   syncMaxIcon();
   invoke("mcp_set_enabled", { enabled: settings.mcpEnabled }).catch(() => {});
-  const cwd = await invoke("take_initial_cwd").catch(() => null);
 
   const saved = settings.startup === "restore" ? loadWorkspace() : null;
   if (saved) {
-    // Abrir en orden (sin guardar a medias) y activar la que estaba activa,
-    // salvo que Brisa se haya abierto en una carpeta concreta.
+    // Todas las pestañas se crean ya, en orden, y sus shells arrancan a la vez
+    // (sin guardar a medias). Se activa la que estaba activa, salvo que Brisa
+    // se haya abierto en una carpeta concreta.
     restoring = true;
-    const restored = [];
-    for (const t of saved.tabs) {
-      restored.push(await newSession({ shellId: t.shell, cwd: t.cwd, focus: false }));
-    }
+    const activeIndex = saved.tabs[saved.active] ? saved.active : 0;
+    const opening = saved.tabs.map((t, i) =>
+      newSession({
+        shell: shells.find((sh) => sh.id === t.shell) || shells[0],
+        cwd: t.cwd,
+        focus: false,
+        adopt: !cwd && i === activeIndex,
+      }),
+    );
+    if (!cwd && sessions.length) activate(sessions[activeIndex] || sessions[0]);
+    await Promise.all(opening);
     restoring = false;
-    const target = restored[saved.active];
-    if (!cwd && sessions.length) activate(target?.alive ? target : sessions[0]);
   }
-  if (cwd || !saved) newSession({ cwd });
+  if (cwd || !saved) await newSession({ cwd, adopt: true });
   else saveWorkspace();
+  startupLaunched(() => active?.boot);
 })();

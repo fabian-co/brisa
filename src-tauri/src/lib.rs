@@ -16,9 +16,11 @@ use std::{
 };
 use tauri::{ipc::Channel, Emitter, Manager, RunEvent, State};
 
+mod boot;
 mod clipboard;
 mod mcp;
 mod shells;
+mod startup;
 
 struct Session {
     master: Box<dyn MasterPty + Send>,
@@ -43,6 +45,73 @@ impl Sessions {
 enum PtyEvent {
     Output(String),
     Exit(Option<u32>),
+}
+
+/// Al arrancar, ConPTY pregunta a la terminal la posición del cursor (DSR) y sus
+/// atributos (DA1), y la shell no avanza hasta recibir las respuestas. Son las
+/// que da xterm.js con la pantalla vacía.
+const STARTUP_QUERIES: [(&str, &[u8]); 2] = [
+    ("\x1b[6n", b"\x1b[1;1R"),
+    ("\x1b[c", b"\x1b[?1;2c"),
+];
+
+/// Adónde va la salida de una sesión: al frontend o, si la shell se lanzó antes
+/// de que hubiera ventana (ver boot.rs), a un búfer hasta que una pestaña la adopte.
+enum Sink {
+    Buffer { events: Vec<PtyEvent>, answered: [bool; STARTUP_QUERIES.len()] },
+    Channel(Channel<PtyEvent>),
+}
+
+pub(crate) struct Output(Mutex<Sink>);
+
+impl Output {
+    fn channel(ch: Channel<PtyEvent>) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(Sink::Channel(ch))))
+    }
+
+    fn buffer() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(Sink::Buffer { events: Vec::new(), answered: [false; STARTUP_QUERIES.len()] })))
+    }
+
+    /// Envía o guarda el evento. `false` si el frontend ya no escucha.
+    fn send(&self, ev: PtyEvent) -> bool {
+        let Ok(mut sink) = self.0.lock() else { return false };
+        match &mut *sink {
+            Sink::Buffer { events, .. } => {
+                events.push(ev);
+                true
+            }
+            Sink::Channel(ch) => ch.send(ev).is_ok(),
+        }
+    }
+
+    /// Mientras no hay terminal conectada, quita de `text` las preguntas de
+    /// arranque de ConPTY (para que xterm no las responda otra vez al adoptar la
+    /// shell) y devuelve las respuestas que hay que escribir. Cada una, una vez.
+    fn answer_startup_queries(&self, text: &mut String) -> Vec<u8> {
+        let mut reply = Vec::new();
+        let Ok(mut sink) = self.0.lock() else { return reply };
+        let Sink::Buffer { answered, .. } = &mut *sink else { return reply };
+        for (done, (query, answer)) in answered.iter_mut().zip(STARTUP_QUERIES) {
+            if let Some(at) = text.find(query).filter(|_| !*done) {
+                text.replace_range(at..at + query.len(), "");
+                reply.extend_from_slice(answer);
+                *done = true;
+            }
+        }
+        reply
+    }
+
+    /// Conecta el frontend: primero recibe lo guardado, en orden, y luego lo nuevo.
+    fn attach(&self, ch: Channel<PtyEvent>) {
+        let Ok(mut sink) = self.0.lock() else { return };
+        if let Sink::Buffer { events, .. } = &mut *sink {
+            for ev in events.drain(..) {
+                let _ = ch.send(ev);
+            }
+        }
+        *sink = Sink::Channel(ch);
+    }
 }
 
 fn err<E: std::fmt::Display>(e: E) -> String {
@@ -138,14 +207,44 @@ fn shell_integration(cmd: &mut CommandBuilder, kind: &str) {
     }
 }
 
+/// Crear el ConPTY y lanzar la shell tarda de 30 a 200 ms. Un comando síncrono
+/// de Tauri se ejecuta en el hilo principal y congelaría la ventana (y las
+/// demás pestañas que se abren a la vez), así que se hace en un hilo aparte.
 #[tauri::command]
-fn pty_spawn(
+async fn pty_spawn(
     state: State<'_, Arc<Sessions>>,
     cols: u16,
     rows: u16,
     shell: Option<shells::Shell>,
     cwd: Option<String>,
+    adopt: Option<bool>,
     on_event: Channel<PtyEvent>,
+    prespawn: State<'_, boot::Prespawn>,
+) -> Result<u32, String> {
+    let sessions = state.inner().clone();
+    let prespawn = prespawn.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // La pestaña activa del arranque puede quedarse con la shell que Rust
+        // lanzó mientras se creaba la ventana, si es la misma shell y carpeta.
+        if adopt == Some(true) {
+            let wanted = shell.as_ref().map(|s| s.id.as_str());
+            if let Some(id) = prespawn.adopt(&sessions, wanted, cwd.as_deref(), cols, rows, on_event.clone()) {
+                return Ok(id);
+            }
+        }
+        spawn_session(&sessions, cols, rows, shell, cwd, Output::channel(on_event))
+    })
+    .await
+    .map_err(err)?
+}
+
+pub(crate) fn spawn_session(
+    state: &Arc<Sessions>,
+    cols: u16,
+    rows: u16,
+    shell: Option<shells::Shell>,
+    cwd: Option<String>,
+    out: Arc<Output>,
 ) -> Result<u32, String> {
     let pair = native_pty_system()
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
@@ -211,7 +310,8 @@ fn pty_spawn(
 
     // Hilo lector: PTY -> frontend.
     let (done_tx, done_rx) = mpsc::channel::<()>();
-    let out = on_event.clone();
+    let reader_out = out.clone();
+    let sessions = state.clone();
     thread::spawn(move || {
         let mut buf = vec![0u8; 64 * 1024];
         let mut pending = Vec::new();
@@ -220,8 +320,12 @@ fn pty_spawn(
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     pending.extend_from_slice(&buf[..n]);
-                    let text = drain_utf8(&mut pending);
-                    if !text.is_empty() && out.send(PtyEvent::Output(text)).is_err() {
+                    let mut text = drain_utf8(&mut pending);
+                    let reply = reader_out.answer_startup_queries(&mut text);
+                    if !reply.is_empty() {
+                        let _ = write_to(&sessions, id, &reply);
+                    }
+                    if !text.is_empty() && !reader_out.send(PtyEvent::Output(text)) {
                         break;
                     }
                 }
@@ -232,25 +336,29 @@ fn pty_spawn(
 
     // Hilo vigilante: cuando el proceso termina, cierra el PTY, espera a que se
     // vacíe la salida pendiente y avisa al frontend.
-    let sessions = state.inner().clone();
+    let sessions = state.clone();
     thread::spawn(move || {
         let code = child.wait().ok().map(|s| s.exit_code());
         drop(sessions.take(id)); // cerrar el PTY fuera del lock
         let _ = done_rx.recv_timeout(Duration::from_secs(2));
-        let _ = on_event.send(PtyEvent::Exit(code));
+        out.send(PtyEvent::Exit(code));
     });
 
     Ok(id)
 }
 
-#[tauri::command]
-fn pty_write(state: State<'_, Arc<Sessions>>, id: u32, data: String) -> Result<(), String> {
-    let mut map = state.map.lock().map_err(err)?;
+fn write_to(sessions: &Sessions, id: u32, data: &[u8]) -> Result<(), String> {
+    let mut map = sessions.map.lock().map_err(err)?;
     if let Some(s) = map.get_mut(&id) {
-        s.writer.write_all(data.as_bytes()).map_err(err)?;
+        s.writer.write_all(data).map_err(err)?;
         s.writer.flush().map_err(err)?;
     }
     Ok(())
+}
+
+#[tauri::command]
+fn pty_write(state: State<'_, Arc<Sessions>>, id: u32, data: String) -> Result<(), String> {
+    write_to(&state, id, data.as_bytes())
 }
 
 #[tauri::command]
@@ -264,13 +372,17 @@ fn pty_resize(state: State<'_, Arc<Sessions>>, id: u32, cols: u16, rows: u16) ->
     Ok(())
 }
 
-#[tauri::command]
-fn pty_kill(state: State<'_, Arc<Sessions>>, id: u32) -> Result<(), String> {
-    let mut map = state.map.lock().map_err(err)?;
-    if let Some(s) = map.get_mut(&id) {
-        let _ = s.killer.kill();
+fn kill(sessions: &Sessions, id: u32) {
+    if let Ok(mut map) = sessions.map.lock() {
+        if let Some(s) = map.get_mut(&id) {
+            let _ = s.killer.kill();
+        }
     }
-    Ok(())
+}
+
+#[tauri::command]
+fn pty_kill(state: State<'_, Arc<Sessions>>, id: u32) {
+    kill(&state, id);
 }
 
 /// Directorio pedido por línea de comandos: `brisa.exe --cwd "C:\ruta"` (menú contextual).
@@ -345,9 +457,11 @@ fn list_system_fonts() -> Vec<String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    startup::mark("Rust: main()");
     let sessions = Arc::new(Sessions::default());
+    let initial_cwd = cli_cwd(std::env::args().skip(1));
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // Una sola instancia: abrir Brisa otra vez (p. ej. desde el menú contextual)
         // abre una pestaña nueva en la ventana existente.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -361,9 +475,18 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(sessions)
-        .manage(InitialCwd(Mutex::new(cli_cwd(std::env::args().skip(1)))))
+        .manage(sessions.clone())
+        .manage(InitialCwd(Mutex::new(initial_cwd.clone())))
+        .manage(boot::Prespawn::default())
+        .on_page_load(|_, payload| {
+            use tauri::webview::PageLoadEvent;
+            startup::mark(match payload.event() {
+                PageLoadEvent::Started => "WebView: carga de la página iniciada",
+                PageLoadEvent::Finished => "WebView: página cargada",
+            });
+        })
         .setup(|app| {
+            startup::mark("Tauri: setup");
             let token = mcp::load_or_create_token(app.handle());
             let server = Arc::new(mcp::Mcp::new(token));
             app.manage(server.clone());
@@ -378,26 +501,46 @@ pub fn run() {
             shells::list_shells,
             mcp::mcp_reply,
             mcp::mcp_info,
-            mcp::mcp_set_enabled
+            mcp::mcp_set_enabled,
+            startup::startup_report,
+            boot::save_boot_hint
         ])
         .build(tauri::generate_context!())
-        .expect("no se pudo iniciar Brisa")
-        .run(|app, event| {
-            if let RunEvent::Exit = event {
-                // No dejar shells huérfanos al cerrar la ventana.
-                let state = app.state::<Arc<Sessions>>();
-                if let Ok(mut map) = state.map.lock() {
-                    for (_, mut s) in map.drain() {
-                        let _ = s.killer.kill();
-                    }
-                };
-            }
-        });
+        .expect("no se pudo iniciar Brisa");
+
+    // Ya pasó el control de instancia única (si Brisa estaba abierta, este
+    // proceso terminó dentro de `build`) y la ventana aún no existe: es el
+    // momento de lanzar la shell de la pestaña activa.
+    boot::start(app.handle(), sessions, initial_cwd);
+
+    app.run(|app, event| {
+        if let RunEvent::Exit = event {
+            // No dejar shells huérfanos al cerrar la ventana.
+            let state = app.state::<Arc<Sessions>>();
+            if let Ok(mut map) = state.map.lock() {
+                for (_, mut s) in map.drain() {
+                    let _ = s.killer.kill();
+                }
+            };
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ps_encode;
+    use super::{ps_encode, Output};
+
+    #[test]
+    fn startup_queries_answered_once_while_buffered() {
+        let out = Output::buffer();
+        let mut text = "\x1b[1t\x1b[6n\x1b[c\x1b[?1004h".to_string();
+        assert_eq!(out.answer_startup_queries(&mut text), b"\x1b[1;1R\x1b[?1;2c");
+        assert_eq!(text, "\x1b[1t\x1b[?1004h");
+        // Una segunda pregunta ya es de la app y la responde xterm.
+        let mut again = "\x1b[6n".to_string();
+        assert!(out.answer_startup_queries(&mut again).is_empty());
+        assert_eq!(again, "\x1b[6n");
+    }
 
     #[test]
     fn encoded_command() {
