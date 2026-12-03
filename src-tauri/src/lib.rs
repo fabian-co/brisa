@@ -16,6 +16,7 @@ use std::{
 };
 use tauri::{ipc::Channel, Emitter, Manager, RunEvent, State};
 
+mod clipboard;
 mod mcp;
 mod shells;
 
@@ -373,6 +374,7 @@ pub fn run() {
             pty_kill,
             list_system_fonts,
             take_initial_cwd,
+            clipboard::clipboard_read,
             shells::list_shells,
             mcp::mcp_reply,
             mcp::mcp_info,

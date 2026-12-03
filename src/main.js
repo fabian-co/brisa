@@ -8,7 +8,8 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
-import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   settings,
@@ -374,17 +375,63 @@ async function copy(s, { keep = false } = {}) {
   }
 }
 
+/**
+ * Pega lo que haya en el portapapeles: archivos copiados (sus rutas), texto o
+ * una imagen (guardada como PNG temporal; se pega su ruta).
+ */
 async function paste(s) {
-  let text = "";
+  let clip = null;
   try {
-    text = await readText();
+    clip = await invoke("clipboard_read");
   } catch {
-    /* el portapapeles no tiene texto (p. ej. una imagen) */
+    /* portapapeles ocupado por otra app */
   }
-  if (text) pasteText(s, text);
-  else send(s, "\x16"); // Ctrl+V real: deja que la app (p. ej. Claude Code) lo maneje
+  if (clip?.kind === "files") insertPaths(s, clip.paths);
+  else if (clip?.kind === "text") pasteText(s, clip.text);
+  else if (clip?.kind === "image") insertPaths(s, [clip.path]);
+  else send(s, "\x16"); // Ctrl+V real: deja que la app lo maneje
   s.term.focus();
 }
+
+// ───────────────────────── rutas de archivos ─────────────────────────
+//
+// Archivos arrastrados a la ventana o copiados en el Explorador se escriben
+// como rutas completas, adaptadas a la shell (WSL: /mnt/c/…, Git Bash: C:/…)
+// y entre comillas si hace falta. Dentro de una app con "bracketed paste"
+// (Claude Code, Codex…) se pegan como pegado: así una imagen se adjunta y se
+// muestra como [Image #1] en lugar de la ruta.
+
+function shellPath(p, kind) {
+  const drive = p.match(/^([a-z]):[\\/](.*)$/i);
+  if (kind === "wsl" && drive) return `/mnt/${drive[1].toLowerCase()}/${drive[2].replace(/\\/g, "/")}`;
+  if (kind === "git" || kind === "msys2" || kind === "sh") return p.replace(/\\/g, "/");
+  return p;
+}
+
+function quotePath(p, kind, app) {
+  if (!/[\s'"`$&()[\]{}^=;!+,~#@%|<>]/.test(p)) return p;
+  if (app || kind === "cmd") return `"${p}"`; // convención de Windows Terminal
+  if (kind === "powershell" || kind === "pwsh") return `'${p.replace(/'/g, "''")}'`;
+  if (kind === "nu") return `"${p.replace(/["\\]/g, "\\$&")}"`;
+  return `'${p.replace(/'/g, "'\\''")}'`; // bash, WSL
+}
+
+function insertPaths(s, paths) {
+  if (!s?.alive || !paths?.length) return;
+  const app = s.term.modes.bracketedPasteMode;
+  const text = paths.map((p) => quotePath(shellPath(p, s.shell.kind), s.shell.kind, app)).join(" ");
+  if (s.pendingPaste) pasteText(s, text);
+  else s.term.paste(app ? text : `${text} `); // en la shell, un espacio para seguir escribiendo
+  s.term.focus();
+}
+
+getCurrentWebview()
+  .onDragDropEvent(({ payload }) => {
+    const over = payload.type === "enter" || payload.type === "over";
+    panesEl.classList.toggle("drop-target", over && !!active);
+    if (payload.type === "drop") insertPaths(active, payload.paths);
+  })
+  .catch(() => {});
 
 // ───────────────────────── pegado de varias líneas ─────────────────────────
 //
@@ -513,6 +560,9 @@ function renderTabs() {
 
       tab.append(status, label, close);
       tab.addEventListener("mousedown", (e) => {
+        // Sin esto, activar la pestaña redibuja la barra y el botón ✕ desaparece
+        // antes de que llegue el clic.
+        if (close.contains(e.target)) return;
         if (e.button === 1) {
           e.preventDefault();
           closeSession(s);

@@ -315,9 +315,11 @@ dependencies = [
 
 [[package]]
 name = "brisa"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
+ "arboard",
  "getrandom 0.3.4",
+ "image",
  "portable-pty",
  "serde",
  "serde_json",

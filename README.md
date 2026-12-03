@@ -7,6 +7,7 @@ A minimalist terminal for Windows built with Rust + Tauri 2 + xterm.js (WebGL).
 - **Restores the last session**: reopens the same tabs, each in the folder it was in (tracked through OSC 9;9 / OSC 7, injected automatically into PowerShell, CMD and Bash). Can be switched to "new tab" in settings.
 - Settings (`Ctrl+,`): startup behavior, default shell, 9 bundled programming fonts plus installed ones, Nerd Font icons, text size, cursor, copy on select and MCP.
 - **"Abrir en Brisa"** in the Explorer context menu (folders, folder background and drives). If Brisa is already open, it opens a new tab.
+- **Files and images**: dragging files onto the window, or pasting files copied in Explorer, writes their full paths (quoted and adapted to the shell). A copied image is saved as a temporary PNG (`%TEMP%\Brisa`, removed after 7 days) and its path is pasted, so Claude Code attaches it as `[Image #1]`.
 - **MCP server** so agents (Claude Code, etc.) can manage the terminal.
 
 ## Shortcuts
@@ -19,7 +20,7 @@ A minimalist terminal for Windows built with Rust + Tauri 2 + xterm.js (WebGL).
 | New line in Claude Code | `Shift+Enter` |
 | New session (default shell) | `Ctrl+Shift+T` · `+` button |
 | New session with another shell | arrow next to `+` |
-| Close session | `Ctrl+Shift+W` · middle-click on the tab |
+| Close session | `Ctrl+Shift+W` · `×` on the tab · middle-click on the tab |
 | Switch session | `Ctrl+Tab` / `Ctrl+Shift+Tab` · `Ctrl+1..9` |
 | Settings | `Ctrl+,` |
 | Font size | `Ctrl` + wheel · `Ctrl +` / `Ctrl -` · `Ctrl+0` |

@@ -269,6 +269,24 @@ svg {
   min-height: 0;
 }
 
+/* Archivos arrastrados sobre la terminal */
+#panes::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: 1.5px dashed var(--accent);
+  border-radius: 10px;
+  background: rgba(134, 168, 240, 0.05);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+  z-index: 5;
+}
+
+#panes.drop-target::after {
+  opacity: 1;
+}
+
 .pane {
   position: absolute;
   inset: 0;
