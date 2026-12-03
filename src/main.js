@@ -98,6 +98,7 @@ async function newSession({ shellId, cwd, focus = true } = {}) {
     pane,
     shell,
     title: shell.name,
+    cwd: cwd || null, // se actualiza con cada `cd` (ver trackCwd)
     alive: true,
     // actividad: "idle" | "busy" (trabajando) | "done" (terminó, sin ver)
     state: "idle",
@@ -110,7 +111,9 @@ async function newSession({ shellId, cwd, focus = true } = {}) {
   sessions.push(s);
   if (focus || !active) activate(s);
   else renderTabs();
+  saveWorkspace();
 
+  trackCwd(s);
   term.open(pane);
   try {
     const gl = new WebglAddon();
@@ -188,6 +191,7 @@ function activate(s) {
   if (s.state === "done") s.state = "idle"; // ya lo está viendo
   for (const x of sessions) x.pane.classList.toggle("active", x === s);
   renderTabs();
+  saveWorkspace();
   requestAnimationFrame(() => {
     if (!s.alive) return;
     safeFit(s);
@@ -210,11 +214,85 @@ function removeSession(s) {
   s.pane.remove();
 
   if (sessions.length === 0) {
+    // Se conserva lo último guardado (esta pestaña): la próxima vez se reabre ahí.
     appWindow.close();
     return;
   }
   if (active === s) activate(sessions[Math.min(idx, sessions.length - 1)]);
   else renderTabs();
+  saveWorkspace();
+}
+
+// ───────────────────────── última sesión ─────────────────────────
+//
+// Se guardan las pestañas abiertas (shell + carpeta actual) y cuál estaba
+// activa. Al arrancar, si así está configurado, se vuelven a abrir igual.
+
+const WORKSPACE_KEY = "brisa.workspace";
+let restoring = false;
+let lastSaved = "";
+
+function saveWorkspace() {
+  if (restoring || !sessions.length) return;
+  const data = JSON.stringify({
+    tabs: sessions.map((s) => ({ shell: s.shell.id, cwd: s.cwd })),
+    active: Math.max(0, sessions.indexOf(active)),
+  });
+  if (data === lastSaved) return;
+  lastSaved = data;
+  localStorage.setItem(WORKSPACE_KEY, data);
+}
+
+function loadWorkspace() {
+  try {
+    const w = JSON.parse(localStorage.getItem(WORKSPACE_KEY) || "null");
+    if (w && Array.isArray(w.tabs) && w.tabs.length) return w;
+  } catch {
+    /* guardado corrupto: empezar de cero */
+  }
+  return null;
+}
+
+/**
+ * Escucha el directorio actual que informa la shell: OSC 9;9 (Windows Terminal,
+ * la integración que inyecta Brisa, Oh My Posh) u OSC 7 (Nushell, Starship…).
+ */
+function trackCwd(s) {
+  const update = (raw) => {
+    const cwd = normalizeCwd(raw, s.shell.kind);
+    if (cwd && cwd !== s.cwd) {
+      s.cwd = cwd;
+      saveWorkspace();
+    }
+  };
+  s.term.parser.registerOscHandler(9, (data) => {
+    if (!data.startsWith("9;")) return false; // otros OSC 9 (progreso, avisos…)
+    update(data.slice(2));
+    return true;
+  });
+  s.term.parser.registerOscHandler(7, (data) => {
+    const m = data.match(/^file:\/\/[^/]*(\/.*)$/);
+    if (m) {
+      try {
+        update(decodeURIComponent(m[1]));
+      } catch {
+        update(m[1]);
+      }
+    }
+    return true;
+  });
+}
+
+/** Ruta de Windows (C:\…) a partir de lo que informa la shell; en WSL se deja la de Linux. */
+function normalizeCwd(raw, kind) {
+  let p = String(raw || "").trim().replace(/^"(.*)"$/, "$1");
+  if (!p) return null;
+  if (kind === "wsl") return p;
+  const msys = p.match(/^\/([a-z])(\/.*)?$/i); // Git Bash / MSYS2: /c/Users/…
+  if ((kind === "git" || kind === "msys2") && msys) p = `${msys[1].toUpperCase()}:${msys[2] || "/"}`;
+  else if (/^\/[a-z]:/i.test(p)) p = p.slice(1); // file:///C:/…
+  if (/^[a-z]:/i.test(p)) p = p.replace(/\//g, "\\");
+  return p;
 }
 
 function cycle(dir) {
@@ -791,5 +869,20 @@ listen("brisa://open-dir", ({ payload }) => newSession({ cwd: payload }));
   syncMaxIcon();
   invoke("mcp_set_enabled", { enabled: settings.mcpEnabled }).catch(() => {});
   const cwd = await invoke("take_initial_cwd").catch(() => null);
-  newSession({ cwd });
+
+  const saved = settings.startup === "restore" ? loadWorkspace() : null;
+  if (saved) {
+    // Abrir en orden (sin guardar a medias) y activar la que estaba activa,
+    // salvo que Brisa se haya abierto en una carpeta concreta.
+    restoring = true;
+    const restored = [];
+    for (const t of saved.tabs) {
+      restored.push(await newSession({ shellId: t.shell, cwd: t.cwd, focus: false }));
+    }
+    restoring = false;
+    const target = restored[saved.active];
+    if (!cwd && sessions.length) activate(target?.alive ? target : sessions[0]);
+  }
+  if (cwd || !saved) newSession({ cwd });
+  else saveWorkspace();
 })();

@@ -78,6 +78,65 @@ fn drain_utf8(pending: &mut Vec<u8>) -> String {
     }
 }
 
+/// PowerShell: tras cargar el perfil, envuelve el `prompt` (el de Oh My Posh,
+/// Starship… o el normal) para que antes de cada prompt informe del directorio.
+/// Se llama primero al prompt original para no alterar `$?`.
+const PS_HOOK: &str = r#"
+$global:__BrisaPrompt = $function:prompt
+function global:prompt {
+    $p = & $global:__BrisaPrompt
+    $l = $ExecutionContext.SessionState.Path.CurrentLocation
+    if ($l.Provider.Name -eq 'FileSystem') {
+        [Console]::Write("$([char]27)]9;9;$($l.ProviderPath)$([char]27)\")
+    }
+    $p
+}
+"#;
+
+/// Bash (Git Bash, MSYS2, WSL): informa de `$PWD` antes de cada prompt.
+const BASH_HOOK: &str = r#"printf '\e]9;9;%s\e\\' "$PWD""#;
+
+/// Base64 de `text` en UTF-16LE, el formato de `powershell -EncodedCommand`.
+fn ps_encode(text: &str) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |acc, (i, b)| acc | (*b as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ABC[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Integración con la shell: cada prompt envía la secuencia OSC 9;9 con el
+/// directorio actual (la misma que usa Windows Terminal). Así el frontend sabe
+/// en qué carpeta está cada pestaña y puede reabrirla ahí en la próxima sesión.
+fn shell_integration(cmd: &mut CommandBuilder, kind: &str) {
+    match kind {
+        "powershell" | "pwsh" => {
+            cmd.args(["-NoExit", "-EncodedCommand", &ps_encode(PS_HOOK)]);
+        }
+        "cmd" => {
+            let prompt = std::env::var("PROMPT").ok().filter(|p| !p.is_empty());
+            cmd.env("PROMPT", format!("$e]9;9;$P$e\\{}", prompt.as_deref().unwrap_or("$P$G")));
+        }
+        "git" | "msys2" | "sh" => cmd.env("PROMPT_COMMAND", BASH_HOOK),
+        "wsl" => {
+            cmd.env("PROMPT_COMMAND", BASH_HOOK);
+            let wslenv = std::env::var("WSLENV").unwrap_or_default();
+            let wslenv = if wslenv.is_empty() { "PROMPT_COMMAND".into() } else { format!("{wslenv}:PROMPT_COMMAND") };
+            cmd.env("WSLENV", wslenv);
+        }
+        _ => {}
+    }
+}
+
 #[tauri::command]
 fn pty_spawn(
     state: State<'_, Arc<Sessions>>,
@@ -95,6 +154,12 @@ fn pty_spawn(
     let mut cmd = CommandBuilder::new(&shell.program);
     cmd.args(&shell.args);
 
+    // En WSL la ruta guardada de la sesión anterior puede ser de Linux (/home/…):
+    // esa no existe en Windows, se le pasa a wsl.exe con --cd.
+    let (cwd, linux_cwd) = match cwd.filter(|d| !d.trim().is_empty()) {
+        Some(d) if shell.kind == "wsl" && d.starts_with('/') => (None, Some(d)),
+        other => (other, None),
+    };
     let cwd = cwd.filter(|d| std::path::Path::new(d).is_dir());
     match &cwd {
         Some(dir) => cmd.cwd(dir),
@@ -104,7 +169,7 @@ fn pty_spawn(
             }
             // En WSL, sin directorio explícito, empezar en el home de Linux.
             if shell.kind == "wsl" {
-                cmd.args(["--cd", "~"]);
+                cmd.args(["--cd", linux_cwd.as_deref().unwrap_or("~")]);
             }
         }
     }
@@ -127,6 +192,7 @@ fn pty_spawn(
     for (k, v) in &shell.env {
         cmd.env(k, v);
     }
+    shell_integration(&mut cmd, &shell.kind);
 
     let mut child = pair.slave.spawn_command(cmd).map_err(err)?;
     drop(pair.slave);
@@ -325,4 +391,17 @@ pub fn run() {
                 };
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ps_encode;
+
+    #[test]
+    fn encoded_command() {
+        // [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("dir"))
+        assert_eq!(ps_encode("dir"), "ZABpAHIA");
+        assert_eq!(ps_encode("ab"), "YQBiAA==");
+        assert_eq!(ps_encode("abc"), "YQBiAGMA");
+    }
 }

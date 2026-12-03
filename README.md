@@ -4,7 +4,8 @@ A minimalist terminal for Windows built with Rust + Tauri 2 + xterm.js (WebGL).
 
 - Sessions in tabs with any installed shell: PowerShell, PowerShell 7, CMD, Git Bash, MSYS2, Nushell and WSL distributions.
 - Activity indicator per tab: an animated ring while a process (e.g. Claude Code) is working, and a green dot when it finishes.
-- Settings (`Ctrl+,`): default shell, 9 bundled programming fonts plus installed ones, Nerd Font icons, text size, cursor, copy on select and MCP.
+- **Restores the last session**: reopens the same tabs, each in the folder it was in (tracked through OSC 9;9 / OSC 7, injected automatically into PowerShell, CMD and Bash). Can be switched to "new tab" in settings.
+- Settings (`Ctrl+,`): startup behavior, default shell, 9 bundled programming fonts plus installed ones, Nerd Font icons, text size, cursor, copy on select and MCP.
 - **"Abrir en Brisa"** in the Explorer context menu (folders, folder background and drives). If Brisa is already open, it opens a new tab.
 - **MCP server** so agents (Claude Code, etc.) can manage the terminal.
 

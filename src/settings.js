@@ -50,6 +50,8 @@ export const DEFAULTS = {
   copyOnSelect: true,
   defaultShell: "powershell",
   mcpEnabled: true,
+  // "restore": reabrir las pestañas y carpetas de la última sesión · "fresh": una pestaña nueva
+  startup: "restore",
 };
 
 const KEY = "brisa.settings";
@@ -304,6 +306,31 @@ function shellList() {
   return list;
 }
 
+const STARTUP_OPTIONS = [
+  ["restore", "Como en la última sesión", "Reabre las mismas pestañas, cada una en su carpeta"],
+  ["fresh", "Pestaña nueva", "Solo una pestaña con la terminal predeterminada"],
+];
+
+function startupList() {
+  const list = document.createElement("div");
+  list.className = "font-list";
+  for (const [value, name, note] of STARTUP_OPTIONS) {
+    const item = document.createElement("button");
+    item.className = "font-item" + (settings.startup === value ? " selected" : "");
+    item.innerHTML = `<span class="font-name"></span><span class="font-note"></span>`;
+    item.querySelector(".font-name").textContent = name;
+    item.querySelector(".font-note").textContent = note;
+    item.addEventListener("click", () => {
+      settings.startup = value;
+      list.querySelectorAll(".selected").forEach((el) => el.classList.remove("selected"));
+      item.classList.add("selected");
+      commit();
+    });
+    list.appendChild(item);
+  }
+  return list;
+}
+
 function mcpBlock() {
   const box = document.createElement("div");
   box.className = "mcp-box";
@@ -396,6 +423,7 @@ function render() {
   );
 
   body.replaceChildren(
+    section("Al abrir Brisa", "startup", startupList()),
     section("Terminal predeterminada", "shell", shellList()),
     section("Fuente", preview, bundledList),
     section("En tu sistema", systemList),
