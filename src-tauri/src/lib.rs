@@ -19,6 +19,7 @@ use tauri::{ipc::Channel, Emitter, Manager, RunEvent, State};
 mod boot;
 mod clipboard;
 mod mcp;
+mod procs;
 mod shells;
 mod startup;
 
@@ -26,6 +27,9 @@ struct Session {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    /// PID de la shell y su job, para saber qué procesos siguen en marcha.
+    pid: Option<u32>,
+    job: Option<Arc<procs::Job>>,
 }
 
 #[derive(Default)]
@@ -298,6 +302,8 @@ pub(crate) fn spawn_session(
     drop(pair.slave);
 
     let killer = child.clone_killer();
+    let pid = child.process_id();
+    let job = pid.and_then(procs::Job::for_process).map(Arc::new);
     let mut reader = pair.master.try_clone_reader().map_err(err)?;
     let writer = pair.master.take_writer().map_err(err)?;
 
@@ -306,7 +312,7 @@ pub(crate) fn spawn_session(
         .map
         .lock()
         .map_err(err)?
-        .insert(id, Session { master: pair.master, writer, killer });
+        .insert(id, Session { master: pair.master, writer, killer, pid, job });
 
     // Hilo lector: PTY -> frontend.
     let (done_tx, done_rx) = mpsc::channel::<()>();
@@ -383,6 +389,34 @@ fn kill(sessions: &Sessions, id: u32) {
 #[tauri::command]
 fn pty_kill(state: State<'_, Arc<Sessions>>, id: u32) {
     kill(&state, id);
+}
+
+#[derive(Serialize)]
+struct Busy {
+    id: u32,
+    processes: Vec<String>,
+}
+
+/// Pestañas (de las pedidas) con programas en marcha dentro de su shell, y cuáles.
+#[tauri::command]
+async fn pty_busy(state: State<'_, Arc<Sessions>>, ids: Vec<u32>) -> Result<Vec<Busy>, String> {
+    // Se copia lo necesario para no bloquear las demás pestañas mientras se
+    // recorren los procesos.
+    let shells: Vec<_> = {
+        let map = state.map.lock().map_err(err)?;
+        ids.iter().filter_map(|id| Some((*id, map.get(id)?.pid?, map.get(id)?.job.clone()))).collect()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        shells
+            .into_iter()
+            .filter_map(|(id, pid, job)| {
+                let processes = procs::running_children(pid, job.as_deref());
+                (!processes.is_empty()).then_some(Busy { id, processes })
+            })
+            .collect()
+    })
+    .await
+    .map_err(err)
 }
 
 /// Directorio pedido por línea de comandos: `brisa.exe --cwd "C:\ruta"` (menú contextual).
@@ -495,6 +529,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![pty_spawn, pty_write, pty_resize,
             pty_kill,
+            pty_busy,
             list_system_fonts,
             take_initial_cwd,
             clipboard::clipboard_read,

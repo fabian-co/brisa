@@ -891,3 +891,132 @@ input[type="range"]::-webkit-slider-thumb {
   25% { transform: translateX(-3px); color: var(--fg); }
   75% { transform: translateX(3px); color: var(--fg); }
 }
+
+/* ───────── confirmación al cerrar ───────── */
+
+#confirm {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(8, 9, 12, 0.55);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+#confirm.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.confirm-box {
+  width: min(400px, calc(100vw - 40px));
+  padding: 18px 18px 14px;
+  border-radius: 12px;
+  background: rgba(22, 23, 29, 0.98);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+  transform: translateY(-6px) scale(0.98);
+  transition: transform 0.14s ease;
+}
+
+#confirm.open .confirm-box {
+  transform: none;
+}
+
+.confirm-box h2 {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.confirm-box p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--soft);
+}
+
+#confirm-list {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+#confirm-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--tab-active);
+  font-size: 12px;
+}
+
+#confirm-list li + li {
+  margin-top: 4px;
+}
+
+.confirm-tab {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+.confirm-procs {
+  flex-shrink: 0;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.confirm-actions button {
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--tab-active);
+  color: var(--soft);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  outline: none;
+}
+
+.confirm-actions button:hover,
+.confirm-actions button:focus-visible {
+  color: var(--fg);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.confirm-actions .confirm-ok {
+  background: var(--danger);
+  border-color: transparent;
+  color: #fff;
+}
+
+.confirm-actions .confirm-ok:hover,
+.confirm-actions .confirm-ok:focus-visible {
+  background: #ea5d72;
+  color: #fff;
+  box-shadow: 0 0 0 2px rgba(224, 72, 95, 0.35);
+}

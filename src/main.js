@@ -227,6 +227,91 @@ function closeSession(s) {
   removeSession(s);
 }
 
+/** Cierra la pestaña, preguntando antes si su shell tiene programas en marcha. */
+async function requestClose(s) {
+  if (!s.alive || s.closing) return;
+  s.closing = true;
+  try {
+    const [busy] = await busyTabs([s]);
+    if (busy) {
+      const ok = await confirmClose({
+        title: "¿Cerrar la pestaña?",
+        text: "Hay un proceso en ejecución en esta pestaña. Si la cierras, se detendrá.",
+        tabs: [{ tab: s.title, processes: busy.processes }],
+        action: "Cerrar pestaña",
+      });
+      if (!ok) return;
+    }
+    if (s.alive) closeSession(s);
+  } finally {
+    s.closing = false;
+  }
+}
+
+/** Pestañas de `list` con programas en marcha: `[{ s, processes }]`. */
+async function busyTabs(list) {
+  if (!settings.confirmClose) return [];
+  const ids = list.filter((s) => s.alive && s.id).map((s) => s.id);
+  if (!ids.length) return [];
+  try {
+    const busy = await invoke("pty_busy", { ids });
+    return busy.map((b) => ({ s: sessions.find((s) => s.id === b.id), processes: b.processes })).filter((b) => b.s);
+  } catch {
+    return [];
+  }
+}
+
+// ───────────────────────── diálogo de confirmación ─────────────────────────
+
+const confirmEl = document.getElementById("confirm");
+const confirmOk = confirmEl.querySelector(".confirm-ok");
+const confirmCancel = confirmEl.querySelector(".confirm-cancel");
+let confirmResolve = null;
+
+function isConfirmOpen() {
+  return confirmResolve !== null;
+}
+
+function answerConfirm(ok) {
+  if (!confirmResolve) return;
+  const resolve = confirmResolve;
+  confirmResolve = null;
+  confirmEl.classList.remove("open");
+  active?.term.focus();
+  resolve(ok);
+}
+
+/** Muestra el aviso y se resuelve con `true` si el usuario confirma. */
+function confirmClose({ title, text, tabs, action }) {
+  answerConfirm(false);
+  closeMenu();
+  document.getElementById("confirm-title").textContent = title;
+  document.getElementById("confirm-text").textContent = text;
+  const exe = (n) => n.replace(/\.exe$/i, "");
+  document.getElementById("confirm-list").replaceChildren(
+    ...tabs.map(({ tab, processes }) => {
+      const li = document.createElement("li");
+      const name = document.createElement("span");
+      name.className = "confirm-tab";
+      name.textContent = tab;
+      const procs = document.createElement("span");
+      procs.className = "confirm-procs";
+      const shown = processes.slice(0, 3).map(exe).join(", ");
+      procs.textContent = processes.length > 3 ? `${shown} y ${processes.length - 3} más` : shown;
+      li.append(name, procs);
+      return li;
+    }),
+  );
+  confirmOk.textContent = action;
+  confirmEl.classList.add("open");
+  confirmOk.focus();
+  return new Promise((resolve) => (confirmResolve = resolve));
+}
+
+confirmOk.addEventListener("click", () => answerConfirm(true));
+confirmCancel.addEventListener("click", () => answerConfirm(false));
+confirmEl.addEventListener("mousedown", (e) => e.target === confirmEl && answerConfirm(false));
+
 function removeSession(s) {
   if (!s.alive) return;
   s.alive = false;
@@ -607,7 +692,7 @@ function renderTabs() {
       close.innerHTML = '<svg viewBox="0 0 16 16"><path d="M5 5l6 6M11 5l-6 6"/></svg>';
       close.addEventListener("click", (e) => {
         e.stopPropagation();
-        closeSession(s);
+        requestClose(s);
       });
 
       tab.append(status, label, close);
@@ -617,7 +702,7 @@ function renderTabs() {
         if (close.contains(e.target)) return;
         if (e.button === 1) {
           e.preventDefault();
-          closeSession(s);
+          requestClose(s);
         } else if (e.button === 0) activate(s);
       });
       tab.dataset.index = String(i + 1);
@@ -698,6 +783,16 @@ window.addEventListener(
     const k = e.key.toLowerCase();
     const ctrl = e.ctrlKey && !e.altKey && !e.metaKey;
 
+    if (isConfirmOpen()) {
+      // El diálogo se queda el teclado: Esc cancela, Enter/Tab van a sus botones.
+      if (k === "escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        answerConfirm(false);
+      }
+      return;
+    }
+
     if (isMenuOpen() && k === "escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -742,7 +837,7 @@ window.addEventListener(
     if (ctrl && k === "c" && s.term.hasSelection()) copy(s); // sin selección, Ctrl+C llega a la shell
     else if (ctrl && k === "v") paste(s);
     else if (ctrl && e.shiftKey && k === "t") newSession();
-    else if (ctrl && e.shiftKey && k === "w") closeSession(s);
+    else if (ctrl && e.shiftKey && k === "w") requestClose(s);
     else if (ctrl && k === "tab") cycle(e.shiftKey ? -1 : 1);
     else if (ctrl && !e.shiftKey && /^[1-9]$/.test(e.key)) {
       const target = sessions[Number(e.key) - 1];
@@ -787,6 +882,30 @@ panesEl.addEventListener("mousedown", () => isSettingsOpen() && closeSettings(),
 document.getElementById("win-min").addEventListener("click", () => appWindow.minimize());
 document.getElementById("win-max").addEventListener("click", () => appWindow.toggleMaximize());
 document.getElementById("win-close").addEventListener("click", () => appWindow.close());
+
+// Alt+F4, el botón ✕, la barra de tareas o cerrar la última pestaña: si alguna
+// pestaña tiene algo en marcha, preguntar antes.
+let quitting = false;
+appWindow.onCloseRequested(async (e) => {
+  e.preventDefault();
+  if (quitting) return;
+  const busy = await busyTabs(sessions);
+  if (busy.length) {
+    const tabs = busy.map(({ s, processes }) => ({ tab: s.title, processes }));
+    const ok = await confirmClose({
+      title: "¿Cerrar Brisa?",
+      text:
+        busy.length === 1
+          ? "Hay un proceso en ejecución. Si cierras Brisa, se detendrá."
+          : `Hay procesos en ejecución en ${busy.length} pestañas. Si cierras Brisa, se detendrán.`,
+      tabs,
+      action: "Cerrar Brisa",
+    });
+    if (!ok) return;
+  }
+  quitting = true;
+  appWindow.destroy();
+});
 
 const maxBtn = document.getElementById("win-max");
 const ICON_MAX = '<svg viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" rx="1"/></svg>';

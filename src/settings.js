@@ -52,6 +52,8 @@ export const DEFAULTS = {
   mcpEnabled: true,
   // "restore": reabrir las pestañas y carpetas de la última sesión · "fresh": una pestaña nueva
   startup: "restore",
+  // Preguntar antes de cerrar una pestaña (o Brisa) con programas en marcha.
+  confirmClose: true,
 };
 
 const KEY = "brisa.settings";
@@ -424,6 +426,14 @@ function render() {
 
   body.replaceChildren(
     section("Al abrir Brisa", "startup", startupList()),
+    section(
+      "Al cerrar",
+      toggle({
+        label: "Avisar si hay procesos en marcha",
+        hint: "Pregunta antes de cerrar una pestaña o Brisa mientras algo se ejecuta en ella",
+        key: "confirmClose",
+      }),
+    ),
     section("Terminal predeterminada", "shell", shellList()),
     section("Fuente", preview, bundledList),
     section("En tu sistema", systemList),

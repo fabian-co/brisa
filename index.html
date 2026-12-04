@@ -43,6 +43,17 @@
     </aside>
     <div id="shell-menu" role="menu"></div>
     <div id="toast" role="status"></div>
+    <div id="confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+      <div class="confirm-box">
+        <h2 id="confirm-title"></h2>
+        <p id="confirm-text"></p>
+        <ul id="confirm-list"></ul>
+        <div class="confirm-actions">
+          <button class="confirm-cancel">Cancelar</button>
+          <button class="confirm-ok"></button>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>
