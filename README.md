@@ -2,6 +2,15 @@
 
 A minimalist terminal for Windows built with Rust + Tauri 2 + xterm.js (WebGL).
 
+## Why I built it
+
+I made my own terminal by taking what I use most from other terminals and leaving out the rest.
+
+The other terminals I tried used a lot of RAM, and when you are building in Rust, RAM is what you
+need most. So I decided to create my own, and tried to keep it as minimalist and simple as possible.
+
+## Main features
+
 - Sessions in tabs with any installed shell: PowerShell, PowerShell 7, CMD, Git Bash, MSYS2, Nushell and WSL distributions.
 - Activity indicator per tab: an animated ring while a process (e.g. Claude Code) is working, and a green dot when it finishes.
 - **Restores the last session**: reopens the same tabs, each in the folder it was in (tracked through OSC 9;9 / OSC 7, injected automatically into PowerShell, CMD and Bash). Can be switched to "new tab" in settings.
